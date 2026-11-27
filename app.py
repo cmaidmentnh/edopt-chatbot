@@ -43,7 +43,23 @@ app.add_middleware(
 )
 
 # Rate limiting
-limiter = Limiter(key_func=get_remote_address)
+def real_client_ip(request):
+    """The caller's address, not nginx's.
+
+    slowapi's get_remote_address reads request.client.host, which behind a proxy
+    is always 127.0.0.1 — every per-IP limit then shares one counter. nginx sets
+    X-Real-IP from the connection it actually sees, so it cannot be forged; the
+    left-most X-Forwarded-For entry can be and is not used.
+    """
+    try:
+        return (request.headers.get("cf-connecting-ip")
+                or request.headers.get("x-real-ip")
+                or get_remote_address(request))
+    except Exception:
+        return get_remote_address(request)
+
+
+limiter = Limiter(key_func=real_client_ip)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
