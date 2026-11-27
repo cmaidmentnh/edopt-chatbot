@@ -50,11 +50,13 @@ def real_client_ip(request):
     is always 127.0.0.1 — every per-IP limit then shares one counter. nginx sets
     X-Real-IP from the connection it actually sees, so it cannot be forged; the
     left-most X-Forwarded-For entry can be and is not used.
+
+    CF-Connecting-IP is deliberately ignored: chatbot.edopt.org is not proxied
+    through Cloudflare and nginx passes that header through from the client, so
+    trusting it would let anyone pick their own rate-limit key.
     """
     try:
-        return (request.headers.get("cf-connecting-ip")
-                or request.headers.get("x-real-ip")
-                or get_remote_address(request))
+        return request.headers.get("x-real-ip") or get_remote_address(request)
     except Exception:
         return get_remote_address(request)
 
