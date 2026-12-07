@@ -18,7 +18,6 @@
       ? new URL(_script.src).origin
       : window.location.origin;
   const STORAGE_KEY = "edopt_chat_session_id";
-  const VISITED_KEY = "edopt_chat_visited";
   const SESSION_TTL = 24 * 60 * 60 * 1000; // 24 hours
 
   let sessionId = null;
@@ -374,17 +373,9 @@
     sessionId = getSession();
     loadCSS();
     buildWidget();
-
-    // Auto-open on first visit (if user hasn't seen the widget before)
-    try {
-      if (!localStorage.getItem(VISITED_KEY)) {
-        localStorage.setItem(VISITED_KEY, "1");
-        // Small delay to let the page settle before opening
-        setTimeout(function () {
-          if (!isOpen) togglePanel();
-        }, 1500);
-      }
-    } catch (e) {}
+    // The panel stays closed until the visitor clicks the button.
+    // (It used to auto-open on a first visit; removed 2026-12-07 after
+    // client review: it covered the page on phones before anyone asked.)
   }
 
   if (document.readyState === "loading") {
