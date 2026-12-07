@@ -135,15 +135,15 @@
 
   // Build DOM
   function buildWidget() {
-    // Floating button — pill with EdOpt lifesaver logo and "Need Guidance?" label
+    // Floating button — pill with EdOpt lifesaver logo and "Ask EdOpt" label
     const btn = document.createElement("button");
     btn.className = "edopt-chat-button";
-    btn.setAttribute("aria-label", "Open EdOpt chat");
+    btn.setAttribute("aria-label", "Open Ask EdOpt chat");
     btn.innerHTML = `
       <span class="edopt-chat-button-logo">
         <img src="${API_BASE}/static/edopt-logo.png" alt="" />
       </span>
-      <span class="edopt-chat-button-label">Need Guidance?</span>
+      <span class="edopt-chat-button-label">Ask EdOpt</span>
     `;
     btn.onclick = togglePanel;
 
