@@ -452,7 +452,7 @@
                     <div class="check"></div>
                     <div class="label">Accessing currently enrolled families</div>
                 </div>
-                <div class="option" onclick="toggle(this)" data-value="affording_tuition" data-points="2">
+                <div class="option" onclick="toggle(this)" data-value="affording_tuition" data-points="0">
                     <div class="check"></div>
                     <div class="label">Affording tuition</div>
                 </div>
@@ -627,6 +627,13 @@
                     }
                 }
                 el.classList.add('selected');
+                // "Cost is not a major concern" can't be combined with a cost answer
+                if (qKey === 'q7') {
+                    const none = el.dataset.value === 'not_a_concern';
+                    container.querySelectorAll('.option.selected').forEach(o => {
+                        if (o !== el && (none || o.dataset.value === 'not_a_concern')) o.classList.remove('selected');
+                    });
+                }
             }
 
             // Update disabled state
@@ -758,20 +765,36 @@
                            + (answers.q6 || []).reduce((s, a) => s + a.points, 0)
                            + (answers.q7 || []).reduce((s, a) => s + a.points, 0);
 
-            const activation = readiness - friction;
+            // Two dials (Option 2, Dec 2026). Readiness = Q1 points (max 4); families who
+            // chose Switch or Customize in Q2 have stated intent, so 2 counts as strong for them.
+            // Friction = Q5-Q7 points (max 14; "Affording tuition" in Q6 scores 0 so cost
+            // counts once, in Q7). No subtraction.
+            const strongReadiness = readiness >= 3 || (readiness >= 2 && persona !== 'supplementer');
+            const frictionLevel = friction <= 4 ? 'low' : (friction <= 8 ? 'medium' : 'high');
+            let stage;
+            if (frictionLevel === 'low' || (strongReadiness && friction <= 6)) stage = 'ready';
+            else if (frictionLevel === 'high' && !strongReadiness) stage = 'obstacles';
+            else stage = 'stuck';
+            // Kept numeric for the chat hand-off and saved results: ready 2, stuck 0, obstacles -2.
+            const activation = stage === 'ready' ? 2 : (stage === 'stuck' ? 0 : -2);
 
-            document.getElementById('readiness-score').textContent = '+' + readiness;
-            document.getElementById('friction-score').textContent = '-' + friction;
+            document.getElementById('readiness-score').textContent = strongReadiness ? 'Strong' : 'Building';
+            const fEl = document.getElementById('friction-score');
+            fEl.textContent = frictionLevel.charAt(0).toUpperCase() + frictionLevel.slice(1);
+            fEl.style.color = frictionLevel === 'low' ? '#16a34a' : (frictionLevel === 'medium' ? '#d97706' : '#dc2626');
+            document.getElementById('readiness-score').style.color = strongReadiness ? '#16a34a' : '#d97706';
 
             const actEl = document.getElementById('activation-score');
-            actEl.textContent = (activation >= 0 ? '+' : '') + activation;
-            if (activation >= 2) {
+            if (stage === 'ready') {
+                actEl.textContent = 'Ready to move';
                 actEl.className = 'index-positive';
                 document.getElementById('activation-desc').textContent = 'You\'re ready to move. Your child\'s needs are clear and the obstacles are manageable. Take your time to make a thoughtful decision, but don\'t wait too long.';
-            } else if (activation >= -1) {
+            } else if (stage === 'stuck') {
+                actEl.textContent = 'Stuck';
                 actEl.className = 'index-neutral';
                 document.getElementById('activation-desc').textContent = 'You know something needs to change, but you\'re stuck. You might not know all your options, or cost and logistics are getting in the way. Talking to someone who\'s been through it can help.';
             } else {
+                actEl.textContent = 'Obstacles first';
                 actEl.className = 'index-negative';
                 document.getElementById('activation-desc').textContent = 'Right now the obstacles are bigger than the momentum. Before looking for specific programs, it would help to talk with someone who can walk you through your options and clear up the unknowns.';
             }
