@@ -975,6 +975,15 @@ def main():
     conn = sqlite3.connect(DATABASE_PATH)
     public_current, public_closed, nonpublic_current, notes, ccd = load_doe(conn)
     doe = compare_doe(providers, public_current, public_closed, nonpublic_current, ccd)
+    # Leave out items EdOpt has already decided on (audit_decisions.json). Never let this stop the audit.
+    try:
+        from audit_decisions import apply_decisions, decisions_note
+        decided = decisions_note(apply_decisions(doe))
+        if decided:
+            notes = list(notes) + [decided]
+            log.info(decided)
+    except Exception as e:
+        log.warning(f"audit decisions not applied: {type(e).__name__}: {e}")
 
     fixes, review = plan_fixes(link_rows)
     if args.fixes_json:

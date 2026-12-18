@@ -1,0 +1,54 @@
+{
+  "_about": "Decisions EdOpt has already made about items the monthly provider audit flags. A matching item is left out of the report so nobody has to review it again. Categories: closures, renames, address_changes, not_on_np_list (match on provider_id, optionally doe_id) and missing_public, missing_nonpublic (match on doe_id). Remove an entry to have the audit flag it again.",
+  "decisions": [
+    {
+      "category": "renames",
+      "provider_id": 45988,
+      "doe_id": "22960",
+      "label": "Acworth Center School (DOE calls it Acworth Elementary School)",
+      "note": "Center is the name on the school's website, so keep it.",
+      "by": "Jody Underwood",
+      "decided": "2026-12-08"
+    },
+    {
+      "category": "address_changes",
+      "provider_id": 46214,
+      "label": "Lin-Wood Public School (DOE gives the elementary building, 54 Linwood Dr)",
+      "note": "The listing covers K-12. Leave the address.",
+      "by": "Jody Underwood",
+      "decided": "2026-12-08"
+    },
+    {
+      "category": "address_changes",
+      "provider_id": 45580,
+      "label": "Pinkerton Academy Center for Career and Technology Education (DOE gives the main academy address)",
+      "note": "Leave the address.",
+      "by": "Jody Underwood",
+      "decided": "2026-12-08"
+    },
+    {
+      "category": "missing_public",
+      "doe_id": "26990",
+      "label": "Profile Junior High School",
+      "note": "Covered by the single listing Profile Middle & High School (46326). Leave as is.",
+      "by": "Jody Underwood",
+      "decided": "2026-12-08"
+    },
+    {
+      "category": "missing_public",
+      "doe_id": "21395",
+      "label": "Profile Senior High School",
+      "note": "Covered by the single listing Profile Middle & High School (46326). Leave as is.",
+      "by": "Jody Underwood",
+      "decided": "2026-12-08"
+    },
+    {
+      "category": "missing_public",
+      "doe_id": "21715",
+      "label": "Cutler Elementary School",
+      "note": "The district confirms it closed in June 2026. The state list lags a year. Keep it off.",
+      "by": "Chris Maidment",
+      "decided": "2026-12-07"
+    }
+  ]
+}
