@@ -233,7 +233,8 @@ class SelfTestSubmission(BaseModel):
 
 
 @app.post("/api/self-test-results")
-async def save_self_test_result(data: SelfTestSubmission):
+@limiter.limit("10/hour")
+async def save_self_test_result(request: Request, data: SelfTestSubmission):
     import json
     db = SessionLocal()
     try:
