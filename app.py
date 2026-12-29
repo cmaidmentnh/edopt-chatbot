@@ -3,12 +3,15 @@
 EdOpt Chatbot — FastAPI Application
 """
 import logging
+import os
+import secrets
 import uuid
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -255,14 +258,37 @@ async def save_self_test_result(request: Request, data: SelfTestSubmission):
         db.close()
 
 
-@app.get("/self-test-results", response_class=HTMLResponse)
-async def self_test_results_page():
+# What visitors wrote is for EdOpt staff only. The password is STAFF_PASSWORD in .env; without one the
+# pages stay shut. Any user name works.
+_ask_password = HTTPBasic(realm="EdOpt staff")
+
+
+def staff_only(credentials: HTTPBasicCredentials = Depends(_ask_password)):
+    password = os.environ.get("STAFF_PASSWORD", "")
+    if not password or not secrets.compare_digest(credentials.password.strip().encode(), password.encode()):
+        raise HTTPException(status_code=401, detail="Wrong password",
+                            headers={"WWW-Authenticate": 'Basic realm="EdOpt staff"', "Cache-Control": "no-store"})
+
+
+@app.middleware("http")
+async def keep_staff_pages_out_of_caches(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in ("/conversations", "/api/conversations", "/self-test-results", "/api/self-test-results/all"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+@app.get("/self-test-results", response_class=HTMLResponse, dependencies=[Depends(staff_only)])
+@limiter.limit("30/minute")
+async def self_test_results_page(request: Request):
     with open("templates/self_test_admin.html") as f:
         return HTMLResponse(content=f.read())
 
 
-@app.get("/api/self-test-results/all")
-async def get_all_self_test_results():
+@app.get("/api/self-test-results/all", dependencies=[Depends(staff_only)])
+@limiter.limit("30/minute")
+async def get_all_self_test_results(request: Request):
     import json
     db = SessionLocal()
     try:
@@ -285,14 +311,16 @@ async def get_all_self_test_results():
         db.close()
 
 
-@app.get("/conversations", response_class=HTMLResponse)
-async def conversations_page():
+@app.get("/conversations", response_class=HTMLResponse, dependencies=[Depends(staff_only)])
+@limiter.limit("30/minute")
+async def conversations_page(request: Request):
     with open("templates/conversations.html") as f:
         return HTMLResponse(content=f.read())
 
 
-@app.get("/api/conversations")
-async def api_conversations():
+@app.get("/api/conversations", dependencies=[Depends(staff_only)])
+@limiter.limit("30/minute")
+async def api_conversations(request: Request):
     db = SessionLocal()
     try:
         sessions = (

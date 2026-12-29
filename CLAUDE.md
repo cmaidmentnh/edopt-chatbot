@@ -18,6 +18,7 @@ Chatbot for EdOpt.org — helps NH families explore education options. Uses Clau
 - **Primary VPS**: 138.197.20.97, port 5012
 - **Domain**: chatbot.edopt.org
 - **Service**: systemd `edopt-chatbot`
+- **Staff pages**: `/conversations` and `/self-test-results` (and the data behind them) need `STAFF_PASSWORD` from `.env`
 - **Deploy**: `ssh -i ~/ubuntu-key root@138.197.20.97 "cd /opt/edopt-chatbot && git pull && systemctl restart edopt-chatbot"`
 
 ## Key Commands
