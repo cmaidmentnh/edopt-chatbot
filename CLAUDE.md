@@ -24,3 +24,17 @@ Chatbot for EdOpt.org — helps NH families explore education options. Uses Clau
 - **Ingest content**: `python3 ingest.py`
 - **Run locally**: `uvicorn app:app --host 0.0.0.0 --port 5012 --reload`
 - **Test widget**: Open http://localhost:5012/demo
+
+## Bills
+- The state keeps only the current term in `Legislation`; older years are in `PastLegislation`, `PastDocket`,
+  `PastSponsors` and `PastLegislationText`. Raw bill ids start over each term, so bills are stored by term and
+  bill number (`legislation_store.py`), never by the state's id.
+- `refresh_legislation.py` loads the current term by itself; `--past 2026` loads a finished year.
+
+## Embeddings
+- `ingest.py` builds the whole new set, checks it, then replaces the old one in one transaction. A failure
+  leaves the old set in place. Restart the service afterwards: it reads embeddings only at startup.
+- The model is cached in `data/model_cache` (`HF_HOME`, set in `config.py`); the service user has no home folder.
+
+## Tests
+- `python3 -m pytest tests` (no network, no keys)

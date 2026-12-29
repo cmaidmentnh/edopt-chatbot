@@ -33,9 +33,23 @@ EDUCATION_CHAPTERS = [
     "200",       # State Colleges and Universities
 ]
 
-# Education-related subject codes used in GenCourt
+# Education-related subject codes used in GenCourt.
+# EDG (general) and EDF (finance, added in 2026) are the two in use now.
 EDUCATION_SUBJECT_CODES = [
-    "EDH", "EDG", "EDA", "EDS", "EDC", "EDP", "EDT", "EDU", "EDV", "EDR",
+    "EDG", "EDF",
+    "EDH", "EDA", "EDS", "EDC", "EDP", "EDT", "EDU", "EDV", "EDR",
+]
+
+# Committees whose bills are all education bills. (S02 is Capital Budget, not education.)
+HOUSE_EDUCATION_COMMITTEES = [
+    "H05",  # Education (before it was split)
+    "H62",  # Education Policy and Administration
+    "H63",  # Education Funding
+]
+SENATE_EDUCATION_COMMITTEES = [
+    "S05",  # Education
+    "S91",  # Education and Workforce Development
+    "s42",  # Education Finance
 ]
 
 
@@ -95,126 +109,163 @@ def fetch_education_rsas() -> list:
     return results
 
 
-def fetch_current_legislation(session_year: int = 2026) -> list:
-    """Fetch education-related legislation for the given session year."""
-    conn = get_connection()
-    cursor = conn.cursor(as_dict=True)
+# The state keeps only the current term in Legislation. When a term ends its bills move
+# to PastLegislation and the raw legislationID numbers start over, so the raw id is only
+# good for lookups inside one fetch. Never store it as a bill's identity.
+_BILL_COLUMNS = """
+    legislationID AS legislation_id, LSR AS lsr, CondensedBillNo AS bill_number,
+    LSRTitle AS title, SessionYear AS session_year, GeneralStatusCode AS general_status,
+    HouseStatusCode AS house_status, SenateStatusCode AS senate_status,
+    SubjectCode AS subject_code, HouseCurrentCommitteeCode AS house_committee,
+    SenateCurrentCommitteeCode AS senate_committee
+"""
 
-    # Get all education bills (by subject code or committee assignment)
-    query = """
-        SELECT l.legislationID, l.CondensedBillNo, l.LSRTitle,
-               l.sessionyear, l.GeneralStatusCode,
-               l.HouseStatusCode, l.SenateStatusCode,
-               l.SubjectCode, l.HouseCurrentCommitteeCode,
-               l.SenateCurrentCommitteeCode
-        FROM Legislation l
-        WHERE l.sessionyear = %s
-        AND (
-            l.SubjectCode IN ('EDH', 'EDG', 'EDA', 'EDS', 'EDC', 'EDP', 'EDT', 'EDU', 'EDV', 'EDR')
-            OR l.HouseCurrentCommitteeCode IN ('H05', 'H62')
-            OR l.SenateCurrentCommitteeCode IN ('S02')
-        )
-        ORDER BY l.CondensedBillNo
-    """
-    cursor.execute(query, (session_year,))
-    bills = cursor.fetchall()
 
-    results = []
-    for bill in bills:
-        bill_id = bill["legislationID"]
+def _marks(values) -> str:
+    return ",".join(["%s"] * len(values))
 
-        # Get sponsors
+
+def _to_text(value) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value or ""
+
+
+def _load_bill(cursor, bill: dict, past: bool) -> dict:
+    """Add sponsors, docket, committee, hearing and text to a bill row."""
+    bill_id, year = bill["legislation_id"], bill["session_year"]
+
+    if past:
         cursor.execute("""
-            SELECT s.PersonID, s.PrimeSponsor, s.SponsorWithdrawn,
-                   leg.FirstName, leg.LastName, leg.party, leg.District, leg.LegislativeBody
+            SELECT leg.PersonID, s.PrimeSponsor, leg.FirstName, leg.LastName,
+                   leg.party, leg.District, leg.LegislativeBody
+            FROM PastSponsors s
+            JOIN Legislators leg ON leg.Employeeno = s.employeeNo
+            WHERE s.SessionYear = %s AND s.lsr = %s
+              AND (s.SponsorWithdrawn IS NULL OR s.SponsorWithdrawn = 0)
+            ORDER BY s.PrimeSponsor DESC, leg.LastName
+        """, (year, int(bill["lsr"])))
+    else:
+        cursor.execute("""
+            SELECT leg.PersonID, s.PrimeSponsor, leg.FirstName, leg.LastName,
+                   leg.party, leg.District, leg.LegislativeBody
             FROM Sponsors s
-            LEFT JOIN Legislators leg ON s.PersonID = leg.PersonID
+            JOIN Legislators leg ON leg.PersonID = s.PersonID
             WHERE s.LegislationID = %s
+              AND (s.SponsorWithdrawn IS NULL OR s.SponsorWithdrawn = 0)
             ORDER BY s.PrimeSponsor DESC, leg.LastName
         """, (bill_id,))
-        sponsors = cursor.fetchall()
+    sponsors = [
+        {
+            "person_id": s["PersonID"],
+            "first_name": s["FirstName"],
+            "last_name": s["LastName"],
+            "party": s["party"],
+            "district": s["District"],
+            "legislative_body": s["LegislativeBody"],
+            "is_prime_sponsor": bool(s["PrimeSponsor"]),
+        }
+        for s in cursor.fetchall()
+    ]
 
-        # Get latest docket entries
+    cursor.execute(f"""
+        SELECT TOP 5 StatusDate, Description
+        FROM {"PastDocket" if past else "Docket"}
+        WHERE legislationid = %s
+        ORDER BY statusorder DESC, StatusDate DESC
+    """, (bill_id,))
+    docket = [
+        f"{str(d['StatusDate'] or '')[:10]}: {_to_text(d['Description'])}"
+        for d in cursor.fetchall()
+    ]
+
+    committee_name = None
+    committee_code = bill["house_committee"] or bill["senate_committee"]
+    if committee_code:
         cursor.execute("""
-            SELECT TOP 5 StatusDate, LegislativeBody, Description
-            FROM Docket
-            WHERE legislationid = %s
-            ORDER BY statusorder DESC, StatusDate DESC
-        """, (bill_id,))
-        docket = cursor.fetchall()
+            SELECT committeename FROM Committees
+            WHERE CommitteeCode = %s AND ActiveCommittee = 1
+        """, (committee_code,))
+        row = cursor.fetchone()
+        committee_name = row["committeename"] if row else None
 
-        # Get committee name
-        committee_name = None
-        comm_code = bill.get("HouseCurrentCommitteeCode") or bill.get("SenateCurrentCommitteeCode")
-        if comm_code:
-            cursor.execute("""
-                SELECT committeename FROM Committees
-                WHERE CommitteeCode = %s AND ActiveCommittee = 1
-            """, (comm_code,))
-            comm = cursor.fetchone()
-            if comm:
-                committee_name = comm["committeename"]
-
-        # Get next hearing
+    hearing = None
+    if not past:
+        # VHearings also holds last term's hearings under the old, reused ids.
+        # A term's hearings start in December of the even year before it.
+        term_start = year - 1 if year % 2 else year - 2
         cursor.execute("""
             SELECT TOP 1 cname, starttime, roomnbr, buildingname
             FROM VHearings
-            WHERE LegislationID = %s
+            WHERE LegislationID = %s AND starttime >= %s
             ORDER BY starttime DESC
-        """, (bill_id,))
-        hearing = cursor.fetchone()
+        """, (bill_id, f"{term_start}-12-01"))
+        row = cursor.fetchone()
+        if row and row["starttime"]:
+            hearing = {
+                "committee": row["cname"],
+                "date": str(row["starttime"])[:10],
+                "room": f"{row['buildingname'] or ''} {row['roomnbr'] or ''}".strip(),
+            }
 
-        # Get bill text summary (first 3000 chars)
+    if past:
         cursor.execute("""
-            SELECT TOP 1 Text FROM LegislationText
-            WHERE LegislationID = %s
-            ORDER BY LegislationTextID DESC
+            SELECT TOP 1 text AS bill_text FROM PastLegislationText
+            WHERE legislationID = %s ORDER BY id DESC
         """, (bill_id,))
-        text_row = cursor.fetchone()
-        bill_text_summary = ""
-        if text_row and text_row.get("Text"):
-            bill_text_summary = text_row["Text"][:3000]
+    else:
+        cursor.execute("""
+            SELECT TOP 1 Text AS bill_text FROM LegislationText
+            WHERE LegislationID = %s ORDER BY LegislationTextID DESC
+        """, (bill_id,))
+    row = cursor.fetchone()
 
-        # Build docket summary
-        docket_lines = []
-        for d in docket:
-            desc = d.get("Description", "")
-            if isinstance(desc, bytes):
-                desc = desc.decode("utf-8", errors="replace")
-            date_str = str(d.get("StatusDate", ""))[:10]
-            docket_lines.append(f"{date_str}: {desc}")
+    return {
+        "bill_number": bill["bill_number"].replace(" ", "").upper(),
+        "title": bill["title"],
+        "session_year": year,
+        "general_status": bill["general_status"],
+        "house_status": bill["house_status"],
+        "senate_status": bill["senate_status"],
+        "subject_code": bill["subject_code"],
+        "bill_text_summary": _to_text(row["bill_text"])[:3000] if row else "",
+        "committee_name": committee_name,
+        "next_hearing_date": hearing["date"] if hearing else None,
+        "next_hearing_room": hearing["room"] if hearing else None,
+        "hearing": hearing,
+        "docket_summary": "\n".join(docket),
+        "sponsors": sponsors,
+    }
 
-        results.append({
-            "id": bill_id,
-            "bill_number": bill["CondensedBillNo"],
-            "title": bill["LSRTitle"],
-            "session_year": bill["sessionyear"],
-            "general_status": bill["GeneralStatusCode"],
-            "house_status": bill["HouseStatusCode"],
-            "senate_status": bill["SenateStatusCode"],
-            "subject_code": bill["SubjectCode"],
-            "bill_text_summary": bill_text_summary,
-            "committee_name": committee_name,
-            "next_hearing_date": str(hearing["starttime"])[:10] if hearing and hearing.get("starttime") else None,
-            "next_hearing_room": f"{hearing.get('buildingname', '')} {hearing.get('roomnbr', '')}".strip() if hearing else None,
-            "docket_summary": "\n".join(docket_lines),
-            "sponsors": [
-                {
-                    "person_id": s["PersonID"],
-                    "first_name": s["FirstName"],
-                    "last_name": s["LastName"],
-                    "party": s["party"],
-                    "district": s["District"],
-                    "legislative_body": s["LegislativeBody"],
-                    "is_prime_sponsor": bool(s["PrimeSponsor"]),
-                }
-                for s in sponsors
-                if not s.get("SponsorWithdrawn")
-            ],
-        })
 
-    conn.close()
-    logger.info(f"Fetched {len(results)} education bills for {session_year}")
+def fetch_education_legislation(past_year: int = None) -> list:
+    """Fetch education bills: the current term, or one past session year if given."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor(as_dict=True)
+        past = past_year is not None
+        params = [
+            *EDUCATION_SUBJECT_CODES, *HOUSE_EDUCATION_COMMITTEES, *SENATE_EDUCATION_COMMITTEES,
+        ]
+        if past:
+            params.append(past_year)
+        cursor.execute(f"""
+            SELECT {_BILL_COLUMNS}
+            FROM {"PastLegislation" if past else "Legislation"}
+            WHERE CondensedBillNo <> ''
+            AND (
+                SubjectCode IN ({_marks(EDUCATION_SUBJECT_CODES)})
+                OR HouseCurrentCommitteeCode IN ({_marks(HOUSE_EDUCATION_COMMITTEES)})
+                OR SenateCurrentCommitteeCode IN ({_marks(SENATE_EDUCATION_COMMITTEES)})
+            )
+            {"AND SessionYear = %s" if past else ""}
+            ORDER BY SessionYear, CondensedBillNo
+        """, tuple(params))
+        results = [_load_bill(cursor, bill, past) for bill in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    logger.info(f"Fetched {len(results)} education bills ({past_year or 'current term'})")
     return results
 
 
@@ -280,123 +331,22 @@ def search_rsa_by_text(search_text: str, limit: int = 10) -> list:
     ]
 
 
-def get_bill_details(bill_number: str, session_year: int = 2026) -> dict | None:
-    """Get full details for a specific bill by number (e.g., 'HB 1268')."""
+def get_bill_details(bill_number: str, session_year: int = None) -> dict | None:
+    """Look up any bill by number (e.g. 'HB1268'), newest session first."""
+    number = bill_number.replace(" ", "").upper()
     conn = get_connection()
-    cursor = conn.cursor(as_dict=True)
-
-    cursor.execute("""
-        SELECT legislationID, CondensedBillNo, LSRTitle,
-               sessionyear, GeneralStatusCode,
-               HouseStatusCode, SenateStatusCode, SubjectCode
-        FROM Legislation
-        WHERE CondensedBillNo = %s AND sessionyear = %s
-    """, (bill_number, session_year))
-
-    bill = cursor.fetchone()
-    if not bill:
+    try:
+        cursor = conn.cursor(as_dict=True)
+        for table, past in (("Legislation", False), ("PastLegislation", True)):
+            cursor.execute(f"""
+                SELECT TOP 1 {_BILL_COLUMNS}
+                FROM {table}
+                WHERE CondensedBillNo = %s {"AND SessionYear = %s" if session_year else ""}
+                ORDER BY SessionYear DESC
+            """, (number, session_year) if session_year else (number,))
+            bill = cursor.fetchone()
+            if bill:
+                return _load_bill(cursor, bill, past)
+    finally:
         conn.close()
-        return None
-
-    bill_id = bill["legislationID"]
-
-    # Sponsors
-    cursor.execute("""
-        SELECT s.PrimeSponsor, leg.FirstName, leg.LastName, leg.party,
-               leg.District, leg.LegislativeBody
-        FROM Sponsors s
-        LEFT JOIN Legislators leg ON s.PersonID = leg.PersonID
-        WHERE s.LegislationID = %s AND (s.SponsorWithdrawn IS NULL OR s.SponsorWithdrawn = 0)
-        ORDER BY s.PrimeSponsor DESC, leg.LastName
-    """, (bill_id,))
-    sponsors = cursor.fetchall()
-
-    # Full docket
-    cursor.execute("""
-        SELECT StatusDate, LegislativeBody, Description
-        FROM Docket
-        WHERE legislationid = %s
-        ORDER BY statusorder, StatusDate
-    """, (bill_id,))
-    docket = cursor.fetchall()
-
-    # Bill text
-    cursor.execute("""
-        SELECT TOP 1 DocumentVersion, Text FROM LegislationText
-        WHERE LegislationID = %s
-        ORDER BY LegislationTextID DESC
-    """, (bill_id,))
-    text_row = cursor.fetchone()
-
-    # Hearing
-    cursor.execute("""
-        SELECT TOP 1 cname, starttime, roomnbr, buildingname
-        FROM VHearings
-        WHERE LegislationID = %s
-        ORDER BY starttime DESC
-    """, (bill_id,))
-    hearing = cursor.fetchone()
-
-    conn.close()
-
-    docket_lines = []
-    for d in docket:
-        desc = d.get("Description", "")
-        if isinstance(desc, bytes):
-            desc = desc.decode("utf-8", errors="replace")
-        date_str = str(d.get("StatusDate", ""))[:10]
-        docket_lines.append(f"{date_str}: {desc}")
-
-    return {
-        "bill_number": bill["CondensedBillNo"],
-        "title": bill["LSRTitle"],
-        "session_year": bill["sessionyear"],
-        "general_status": bill["GeneralStatusCode"],
-        "house_status": bill["HouseStatusCode"],
-        "senate_status": bill["SenateStatusCode"],
-        "sponsors": [
-            {
-                "name": f"{s['FirstName']} {s['LastName']}",
-                "party": "R" if s["party"] == "r" else "D" if s["party"] == "d" else s["party"],
-                "district": s["District"],
-                "body": "House" if s["LegislativeBody"] == "H" else "Senate",
-                "is_prime": bool(s["PrimeSponsor"]),
-            }
-            for s in sponsors
-        ],
-        "docket": docket_lines,
-        "bill_text": text_row["Text"][:5000] if text_row and text_row.get("Text") else None,
-        "bill_version": text_row["DocumentVersion"] if text_row else None,
-        "hearing": {
-            "committee": hearing["cname"],
-            "date": str(hearing["starttime"])[:10],
-            "room": f"{hearing.get('buildingname', '')} {hearing.get('roomnbr', '')}".strip(),
-        } if hearing else None,
-    }
-
-
-def search_legislation_by_text(search_text: str, session_year: int = 2026, limit: int = 10) -> list:
-    """Search legislation by keyword in title."""
-    conn = get_connection()
-    cursor = conn.cursor(as_dict=True)
-
-    pattern = f"%{search_text}%"
-    cursor.execute("""
-        SELECT TOP %s legislationID, CondensedBillNo, LSRTitle,
-               GeneralStatusCode, HouseStatusCode, SenateStatusCode
-        FROM Legislation
-        WHERE sessionyear = %s AND LSRTitle LIKE %s
-        ORDER BY CondensedBillNo
-    """, (limit, session_year, pattern))
-
-    rows = cursor.fetchall()
-    conn.close()
-
-    return [
-        {
-            "bill_number": row["CondensedBillNo"],
-            "title": row["LSRTitle"],
-            "general_status": row["GeneralStatusCode"],
-        }
-        for row in rows
-    ]
+    return None

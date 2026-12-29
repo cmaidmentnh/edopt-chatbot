@@ -3,6 +3,14 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Hugging Face downloads the embedding model into HF_HOME. The service and cron run
+# as edoptbot, whose home folder does not exist, so point it at a folder that user can
+# write. Must be set before sentence_transformers is imported.
+os.environ.setdefault(
+    "HF_HOME",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "model_cache"),
+)
+
 # Claude API
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = "claude-sonnet-5"

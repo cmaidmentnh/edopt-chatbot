@@ -93,10 +93,10 @@ class RSASection(Base):
 class Legislation(Base):
     __tablename__ = "legislation"
 
-    id = Column(Integer, primary_key=True)  # GenCourt legislationID
+    id = Column(Integer, primary_key=True)  # Local row number, NOT the GenCourt id (see legislation_store.py)
     bill_number = Column(String, nullable=False)  # e.g., 'HB 1268'
     title = Column(String, nullable=False)
-    session_year = Column(Integer, default=2026)
+    session_year = Column(Integer)
     general_status = Column(String)
     house_status = Column(String)
     senate_status = Column(String)

@@ -41,3 +41,4 @@ logs/
 data/provider_audit/
 data/provider_audit_applied_*.json
 review_notes.json
+data/model_cache/

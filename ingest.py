@@ -8,7 +8,10 @@ Usage: python3 ingest.py
 import json
 import logging
 import sys
+from collections import Counter
 from datetime import datetime, timezone
+
+from sqlalchemy import func
 
 from models import (
     init_db, SessionLocal, Provider, ContentPage, StyleTaxonomy,
@@ -16,8 +19,10 @@ from models import (
     EducationStatistic,
 )
 from wp_client import fetch_styles, fetch_all_providers, fetch_all_posts, fetch_all_pages
-from gencourt_client import fetch_education_rsas, fetch_current_legislation
-from embeddings import generate_batch_embeddings
+from gencourt_client import fetch_education_rsas, fetch_education_legislation
+from embeddings import generate_batch_embeddings, get_model
+from legislation_store import store_bills
+from config import EMBEDDING_DIMS
 
 logging.basicConfig(
     level=logging.INFO,
@@ -125,50 +130,10 @@ def ingest_gencourt_legislation(db):
     """Pull current session education bills from GenCourt."""
     logger.info("=== Phase 3: GenCourt Legislation ===")
 
-    bills = fetch_current_legislation()
-
-    for b in bills:
-        # Upsert bill
-        existing = db.get(Legislation, b["id"])
-        if existing:
-            existing.bill_number = b["bill_number"]
-            existing.title = b["title"]
-            existing.session_year = b["session_year"]
-            existing.general_status = b["general_status"]
-            existing.house_status = b["house_status"]
-            existing.senate_status = b["senate_status"]
-            existing.subject_code = b["subject_code"]
-            existing.bill_text_summary = b["bill_text_summary"]
-            existing.committee_name = b["committee_name"]
-            existing.next_hearing_date = b["next_hearing_date"]
-            existing.next_hearing_room = b["next_hearing_room"]
-            existing.docket_summary = b["docket_summary"]
-            existing.ingested_at = datetime.now(timezone.utc)
-        else:
-            db.add(Legislation(
-                id=b["id"], bill_number=b["bill_number"], title=b["title"],
-                session_year=b["session_year"], general_status=b["general_status"],
-                house_status=b["house_status"], senate_status=b["senate_status"],
-                subject_code=b["subject_code"], bill_text_summary=b["bill_text_summary"],
-                committee_name=b["committee_name"], next_hearing_date=b["next_hearing_date"],
-                next_hearing_room=b["next_hearing_room"], docket_summary=b["docket_summary"],
-            ))
-
-        # Upsert sponsors (delete old, insert new)
-        db.query(LegislationSponsor).filter_by(legislation_id=b["id"]).delete()
-        for s in b.get("sponsors", []):
-            db.add(LegislationSponsor(
-                legislation_id=b["id"],
-                person_id=s["person_id"],
-                first_name=s["first_name"],
-                last_name=s["last_name"],
-                party=s["party"],
-                district=s["district"],
-                legislative_body=s["legislative_body"],
-                is_prime_sponsor=s["is_prime_sponsor"],
-            ))
-
-    db.commit()
+    bills = fetch_education_legislation()
+    if not bills:
+        logger.error("GenCourt returned 0 education bills; keeping the bills already stored")
+    store_bills(db, bills)
     logger.info(f"Stored {len(bills)} education bills")
     return len(bills)
 
@@ -594,13 +559,57 @@ def ingest_handbook(db):
     return len(EFA_HANDBOOK_SECTIONS)
 
 
-def generate_all_embeddings(db):
-    """Generate embeddings for all content in the database."""
-    logger.info("=== Phase 4: Generating Embeddings ===")
+# Every one of these must be present before a new set may replace the old one.
+REQUIRED_EMBEDDING_TYPES = (
+    "provider", "post", "page", "handbook", "rsa", "legislation", "education_stat",
+)
 
-    # Clear old embeddings
-    db.query(ContentEmbedding).delete()
-    db.commit()
+
+def replace_embeddings(db, records: list, vectors: list):
+    """Swap in a complete new embedding set, or leave the old one untouched.
+
+    records are (content_type, content_id, chunk_index, text). The delete and the inserts
+    are one transaction, so readers only ever see the old set or the whole new one.
+    """
+    if len(vectors) != len(records):
+        raise RuntimeError(f"{len(vectors)} embeddings for {len(records)} texts")
+    if any(len(v) != EMBEDDING_DIMS * 4 for v in vectors):  # float32
+        raise RuntimeError("an embedding has the wrong size")
+
+    new = Counter(r[0] for r in records)
+    old = dict(
+        db.query(ContentEmbedding.content_type, func.count())
+        .group_by(ContentEmbedding.content_type).all()
+    )
+    for content_type in sorted(set(REQUIRED_EMBEDDING_TYPES) | set(old)):
+        if not new[content_type] or new[content_type] < old.get(content_type, 0) / 2:
+            raise RuntimeError(
+                f"new set has {new[content_type]} {content_type} embeddings, "
+                f"the current one has {old.get(content_type, 0)}; keeping the current set"
+            )
+
+    try:
+        db.query(ContentEmbedding).delete()
+        db.add_all(
+            ContentEmbedding(
+                content_type=content_type, content_id=content_id,
+                chunk_index=chunk_index, text_chunk=text_chunk, embedding=vector,
+            )
+            for (content_type, content_id, chunk_index, text_chunk), vector in zip(records, vectors)
+        )
+        db.flush()
+        stored = db.query(ContentEmbedding).count()
+        if stored != len(records):
+            raise RuntimeError(f"stored {stored} of {len(records)} embeddings")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
+def generate_all_embeddings(db):
+    """Generate embeddings for all content, then replace the stored set in one step."""
+    logger.info("=== Phase 4: Generating Embeddings ===")
 
     all_records = []  # (content_type, content_id, chunk_index, text)
 
@@ -634,7 +643,7 @@ def generate_all_embeddings(db):
     for b in bills:
         sponsors = db.query(LegislationSponsor).filter_by(legislation_id=b.id).all()
         sponsor_names = ", ".join(f"{s.first_name} {s.last_name}" for s in sponsors)
-        text = f"{b.bill_number} - {b.title}. Sponsors: {sponsor_names}"
+        text = f"{b.bill_number} ({b.session_year}) - {b.title}. Sponsors: {sponsor_names}"
         all_records.append(("legislation", b.id, 0, text.strip()))
     logger.info(f"Prepared {len(bills)} legislation embedding texts")
 
@@ -676,17 +685,7 @@ def generate_all_embeddings(db):
     texts = [r[3] for r in all_records]
     embeddings = generate_batch_embeddings(texts)
 
-    # Store in DB
-    for (content_type, content_id, chunk_index, text_chunk), emb_bytes in zip(all_records, embeddings):
-        db.add(ContentEmbedding(
-            content_type=content_type,
-            content_id=content_id,
-            chunk_index=chunk_index,
-            text_chunk=text_chunk,
-            embedding=emb_bytes,
-        ))
-
-    db.commit()
+    replace_embeddings(db, all_records, embeddings)
     logger.info(f"Stored {len(all_records)} embeddings")
     return len(all_records)
 
@@ -698,6 +697,7 @@ def main():
 
     db = SessionLocal()
     try:
+        get_model()  # if the model can't load, stop before changing anything
         n_providers, n_posts, n_pages = ingest_wordpress(db)
         n_rsas = ingest_gencourt_rsas(db)
         n_bills = ingest_gencourt_legislation(db)

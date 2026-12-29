@@ -5,9 +5,10 @@ Embeddings stored as numpy float32 bytes in SQLite BLOB columns.
 """
 import logging
 import numpy as np
+
+from config import EMBEDDING_MODEL, EMBEDDING_DIMS  # first: sets HF_HOME
 from sentence_transformers import SentenceTransformer
 
-from config import EMBEDDING_MODEL, EMBEDDING_DIMS
 from models import SessionLocal, ContentEmbedding
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,8 @@ def load_embeddings_into_memory():
         total = sum(len(v) for v in _embedding_cache.values())
         logger.info(f"Loaded {total} embeddings into memory: "
                     + ", ".join(f"{k}={len(v)}" for k, v in _embedding_cache.items()))
+        if not total:
+            logger.error("content_embeddings is EMPTY: semantic search will find nothing")
     finally:
         db.close()
 

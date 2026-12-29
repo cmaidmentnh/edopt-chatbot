@@ -10,6 +10,7 @@ from fuzzywuzzy import process as fuzz_process
 from models import SessionLocal, Provider, RSASection, Legislation, LegislationSponsor, ContentPage, EducationStatistic
 from geo import normalize_location, NH_TOWNS, NH_COUNTIES, is_statewide_query
 from embeddings import search as embedding_search
+from legislation_store import term_is_over, term_years
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,8 @@ TOOLS = [
     {
         "name": "search_legislation",
         "description": (
-            "Search current NH legislation (bills) in the 2026 session. "
+            "Search NH legislation (bills). The newest session comes first, then earlier ones; "
+            "every result says which session it belongs to and whether that session is over. "
             "Use when the user asks about pending education bills, specific bill numbers "
             "like 'HB 1268' or 'SB 295', or wants to know about proposed education law changes."
         ),
@@ -107,7 +109,7 @@ TOOLS = [
                 },
                 "session_year": {
                     "type": "integer",
-                    "description": "Legislative session year. Default 2026.",
+                    "description": "Only when the user names a year. Leave out to search the newest session first.",
                 },
             },
         },
@@ -766,101 +768,103 @@ def _handle_lookup_rsa(
     return "Please provide either a chapter/section number or search text to look up an RSA."
 
 
+def _party(code) -> str:
+    return {"r": "R", "d": "D"}.get((code or "").lower(), code or "")
+
+
+def _format_bill(bill: dict, sponsors: list, updated_at=None) -> str:
+    """One bill in full. sponsors are dicts with the legislation_sponsors column names."""
+    lines = [
+        f"**{bill['bill_number']}**: {bill['title']}",
+        f"Session: {bill['session_year']}",
+        f"Status: {_describe_status(bill['general_status'], bill['session_year'])}",
+    ]
+    if updated_at:
+        lines.append(f"Data last updated: {updated_at.strftime('%B %d, %Y at %I:%M %p UTC')}")
+    if bill["committee_name"]:
+        lines.append(f"Committee: {bill['committee_name']}")
+    if bill["next_hearing_date"]:
+        lines.append(f"Hearing: {bill['next_hearing_date']} at {bill['next_hearing_room'] or 'TBD'}")
+    if sponsors:
+        lines.append(f"Sponsors ({len(sponsors)}):")
+        for s in sponsors[:10]:
+            role = " (Prime Sponsor)" if s["is_prime_sponsor"] else ""
+            body = {"H": "House", "S": "Senate"}.get(s["legislative_body"], "")
+            lines.append(
+                f"  - {s['first_name']} {s['last_name']} ({_party(s['party'])}, {body} Dist. {s['district']}){role}"
+            )
+    if bill["docket_summary"]:
+        lines.append("\nRecent Activity:")
+        lines.extend(f"  {d}" for d in bill["docket_summary"].split("\n")[:5])
+    if bill["bill_text_summary"]:
+        lines.append(f"\nBill Text Summary:\n{bill['bill_text_summary'][:1500]}...")
+    return "\n".join(lines)
+
+
+def _live_bill(number: str, session_year: int = None) -> dict | None:
+    """Look a bill up in the state database; None if it isn't there or can't be reached."""
+    try:
+        from gencourt_client import get_bill_details
+        return get_bill_details(number, session_year)
+    except Exception as e:
+        logger.warning(f"GenCourt bill lookup failed: {e}")
+        return None
+
+
+def _columns(row) -> dict:
+    return {c.name: getattr(row, c.name) for c in row.__table__.columns}
+
+
+def _lookup_bill(bill_number: str, session_year: int = None) -> str:
+    """Find a bill by number, newest session first. Numbers are reused every term."""
+    number = bill_number.replace(" ", "").upper()
+    db = SessionLocal()
+    try:
+        query = db.query(Legislation).filter(Legislation.bill_number == number)
+        if session_year:
+            query = query.filter(Legislation.session_year == session_year)
+        cached = query.order_by(Legislation.session_year.desc()).all()
+        newest = cached[0] if cached else None
+
+        # Only education bills are cached. If the best cached match is from a finished
+        # term, the current term may have an unrelated bill with the same number.
+        live = None
+        if newest is None or (not session_year and term_is_over(newest.session_year)):
+            live = _live_bill(number, session_year)
+            if live and newest and live["session_year"] <= newest.session_year:
+                live = None
+
+        if live:
+            text = _format_bill(live, live["sponsors"])
+            earlier = cached
+        elif newest:
+            sponsors = db.query(LegislationSponsor).filter_by(
+                legislation_id=newest.id
+            ).order_by(LegislationSponsor.is_prime_sponsor.desc()).all()
+            text = _format_bill(_columns(newest), [_columns(s) for s in sponsors], newest.ingested_at)
+            earlier = cached[1:]
+        else:
+            where = f"the {session_year} session" if session_year else "any session"
+            return f"Bill {bill_number} not found in {where}."
+
+        for b in earlier:
+            text += (
+                f"\n\nNOTE: a different bill was also numbered {number} in the {b.session_year} session: "
+                f"{b.title} [{_describe_status(b.general_status, b.session_year)}]"
+            )
+        return text
+    finally:
+        db.close()
+
+
 def _handle_search_legislation(
     bill_number: str = None,
     search_text: str = None,
-    session_year: int = 2026,
+    session_year: int = None,
 ) -> str:
-    """Search current legislation."""
+    """Search legislation, newest session first."""
     if bill_number:
-        # Normalize bill number — try both with and without space
-        bn = bill_number.strip().upper()
-        # Remove spaces for the no-space variant
-        bn_nospace = bn.replace(" ", "")
-        # Add space for the space variant
-        bn_spaced = bn_nospace
-        for prefix in ("CACR", "HB", "SB", "HR", "SR"):
-            if bn_nospace.startswith(prefix):
-                bn_spaced = prefix + " " + bn_nospace[len(prefix):]
-                break
-
-        # First check local cache (try both formats)
-        db = SessionLocal()
-        try:
-            bill = db.query(Legislation).filter(
-                Legislation.bill_number.in_([bn_nospace, bn_spaced])
-            ).first()
-            if bill:
-                sponsors = db.query(LegislationSponsor).filter_by(
-                    legislation_id=bill.id
-                ).order_by(LegislationSponsor.is_prime_sponsor.desc()).all()
-
-                sponsor_lines = []
-                for s in sponsors:
-                    party = "R" if s.party == "r" else "D" if s.party == "d" else s.party or ""
-                    role = " (Prime Sponsor)" if s.is_prime_sponsor else ""
-                    body = "House" if s.legislative_body == "H" else "Senate" if s.legislative_body == "S" else ""
-                    sponsor_lines.append(f"  - {s.first_name} {s.last_name} ({party}, {body} Dist. {s.district}){role}")
-
-                status_desc = _describe_status(bill.general_status)
-                updated_str = ""
-                if bill.ingested_at:
-                    updated_str = bill.ingested_at.strftime("%B %d, %Y at %I:%M %p UTC")
-                lines = [
-                    f"**{bill.bill_number}**: {bill.title}",
-                    f"Session: {bill.session_year}",
-                    f"Status: {status_desc}",
-                    f"Data last updated: {updated_str}" if updated_str else "",
-                ]
-                lines = [l for l in lines if l]
-                if bill.committee_name:
-                    lines.append(f"Committee: {bill.committee_name}")
-                if bill.next_hearing_date:
-                    lines.append(f"Hearing: {bill.next_hearing_date} at {bill.next_hearing_room or 'TBD'}")
-                if sponsor_lines:
-                    lines.append(f"Sponsors ({len(sponsor_lines)}):")
-                    lines.extend(sponsor_lines[:10])
-                if bill.docket_summary:
-                    lines.append(f"\nRecent Activity:")
-                    for dline in bill.docket_summary.split("\n")[:5]:
-                        lines.append(f"  {dline}")
-                if bill.bill_text_summary:
-                    summary = bill.bill_text_summary[:1500]
-                    lines.append(f"\nBill Text Summary:\n{summary}...")
-
-                return "\n".join(lines)
-        finally:
-            db.close()
-
-        # Try live lookup from GenCourt (try both formats)
-        try:
-            from gencourt_client import get_bill_details
-            details = get_bill_details(bn_nospace, session_year)
-            if not details:
-                details = get_bill_details(bn_spaced, session_year)
-        except Exception as e:
-            logger.warning(f"GenCourt bill lookup failed: {e}")
-            details = None
-        if details:
-            lines = [
-                f"**{details['bill_number']}**: {details['title']}",
-                f"Status: {_describe_status(details['general_status'])}",
-            ]
-            if details.get("sponsors"):
-                lines.append(f"Sponsors ({len(details['sponsors'])}):")
-                for s in details["sponsors"][:10]:
-                    role = " (Prime)" if s["is_prime"] else ""
-                    lines.append(f"  - {s['name']} ({s['party']}, {s['body']}){role}")
-            if details.get("hearing"):
-                h = details["hearing"]
-                lines.append(f"Hearing: {h['date']} at {h['room']} ({h['committee']})")
-            if details.get("docket"):
-                lines.append("Recent Activity:")
-                for d in details["docket"][-5:]:
-                    lines.append(f"  {d}")
-            return "\n".join(lines)
-
-        return f"Bill {bill_number} not found in the {session_year} session."
+        return _lookup_bill(bill_number, session_year)
 
     if search_text:
         # Synonym map for common education topic searches
@@ -884,30 +888,41 @@ def _handle_search_legislation(
         # Search by title keyword across all terms
         db = SessionLocal()
         try:
-            seen_ids = set()
-            all_bills = []
+            query = db.query(Legislation)
+            if session_year:
+                query = query.filter(Legislation.session_year == session_year)
+            found = {}
             for term in search_terms:
-                pattern = f"%{term}%"
-                bills = db.query(Legislation).filter(
-                    Legislation.title.ilike(pattern),
-                    Legislation.session_year == session_year,
-                ).order_by(Legislation.bill_number).limit(10).all()
-                for b in bills:
-                    if b.id not in seen_ids:
-                        seen_ids.add(b.id)
-                        all_bills.append(b)
+                for b in query.filter(Legislation.title.ilike(f"%{term}%")).order_by(
+                    Legislation.session_year.desc(), Legislation.bill_number
+                ):
+                    found.setdefault(b.id, b)
         finally:
             db.close()
 
-        if all_bills:
-            lines = [f"Bills matching '{search_text}' in {session_year} session:\n"]
-            for b in all_bills[:15]:
-                status = _describe_status(b.general_status)
-                lines.append(f"- **{b.bill_number}**: {b.title} [{status}]")
+        if found:
+            current = [b for b in found.values() if not term_is_over(b.session_year)]
+            earlier = [b for b in found.values() if term_is_over(b.session_year)]
+            earlier.sort(key=lambda b: term_years(b.session_year), reverse=True)
+
+            lines = []
+            for heading, bills, limit in (
+                (f"Bills matching '{search_text}' in the current session:", current, 15),
+                (f"Bills matching '{search_text}' from earlier sessions, now over:", earlier,
+                 5 if current else 15),
+            ):
+                if bills:
+                    lines.append(f"{heading}\n")
+                    lines.extend(_bill_line(b) for b in bills[:limit])
+                    if len(bills) > limit:
+                        lines.append(f"({len(bills) - limit} more not shown)")
+                    lines.append("")
+            if not current and not session_year:
+                lines.insert(0, f"No bills in the current session match '{search_text}'.\n")
             # Show freshness timestamp from most recent ingestion
-            latest_update = max((b.ingested_at for b in all_bills if b.ingested_at), default=None)
+            latest_update = max((b.ingested_at for b in current or earlier if b.ingested_at), default=None)
             if latest_update:
-                lines.append(f"\nData last updated: {latest_update.strftime('%B %d, %Y at %I:%M %p UTC')}")
+                lines.append(f"Data last updated: {latest_update.strftime('%B %d, %Y at %I:%M %p UTC')}")
             lines.append(f"\nNOTE: These are the ONLY bills found matching '{search_text}'. Do NOT describe any bill not listed above. If the user asked about a specific bill that is not in these results, say you could not find it.")
             return "\n".join(lines)
 
@@ -926,16 +941,21 @@ def _handle_search_legislation(
                 finally:
                     db.close()
                 if bill:
-                    status = _describe_status(bill.general_status)
-                    lines.append(f"- **{bill.bill_number}**: {bill.title} [{status}]")
+                    lines.append(_bill_line(bill))
             return "\n".join(lines)
 
-        return f"No bills found matching '{search_text}' in the {session_year} session."
+        where = f" in the {session_year} session" if session_year else ""
+        return f"No bills found matching '{search_text}'{where}."
 
     return "Please provide a bill number or search text."
 
 
-def _describe_status(code) -> str:
+def _bill_line(bill) -> str:
+    status = _describe_status(bill.general_status, bill.session_year)
+    return f"- **{bill.bill_number}** ({bill.session_year}): {bill.title} [{status}]"
+
+
+def _describe_status(code, session_year: int) -> str:
     """Convert GenCourt status code to human-readable description."""
     status_map = {
         "01": "In Legislative Services (drafting)",
@@ -951,6 +971,9 @@ def _describe_status(code) -> str:
     }
     if code is None:
         return "Unknown"
+    # The state leaves dead bills marked "In House" or "In Senate" forever.
+    if str(code).zfill(2) in ("01", "02", "03") and term_is_over(session_year):
+        return "Session ended without it becoming law"
     return status_map.get(str(code).zfill(2), f"Status code {code}")
 
 
@@ -1016,7 +1039,7 @@ def _handle_search_content(
             elif r["content_type"] == "legislation":
                 bill = db.get(Legislation, r["content_id"])
                 if bill:
-                    lines.append(f"- **{bill.bill_number}**: {bill.title}")
+                    lines.append(_bill_line(bill))
     finally:
         db.close()
 
