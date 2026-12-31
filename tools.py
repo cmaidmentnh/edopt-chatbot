@@ -7,6 +7,7 @@ import logging
 from geopy.distance import geodesic
 from fuzzywuzzy import process as fuzz_process
 
+import provider_details
 from models import SessionLocal, Provider, RSASection, Legislation, LegislationSponsor, ContentPage, EducationStatistic
 from geo import normalize_location, NH_TOWNS, NH_COUNTIES, is_statewide_query
 from embeddings import search as embedding_search
@@ -279,12 +280,16 @@ def _handle_search_providers(
     radius_miles: int = 20,
     keyword: str = None,
     efa_only: bool = False,
+    features: list = None,
+    topics: list = None,
 ) -> str:
     """Search for education providers near a location."""
     # Statewide queries ("NH", "New Hampshire", "statewide", etc.) return the
     # full directory count plus online/statewide providers.
     if is_statewide_query(location):
-        return _handle_statewide_provider_query(grade=grade, style=style, keyword=keyword, efa_only=efa_only)
+        return _handle_statewide_provider_query(
+            grade=grade, style=style, keyword=keyword, efa_only=efa_only, features=features, topics=topics
+        )
 
     name, coords, is_county = normalize_location(location)
     if coords is None:
@@ -296,6 +301,10 @@ def _handle_search_providers(
 
     grade_num = _parse_grade_input(grade)
     keyword_lower = keyword.strip().lower() if keyword else None
+    details_on = provider_details.is_on()
+    features = provider_details.clean_choice(features, provider_details.FEATURES) if details_on else []
+    topics = provider_details.clean_choice(topics, provider_details.TOPICS) if details_on else []
+    website_only = set()  # listings a keyword found only through the provider's website
 
     # Keyword synonyms for fallback when initial search returns nothing
     KEYWORD_SYNONYMS = {
@@ -311,6 +320,8 @@ def _handle_search_providers(
         "classical": ["liberal arts", "great books", "traditional"],
         "waldorf": ["steiner", "progressive", "alternative"],
     }
+    if details_on:
+        KEYWORD_SYNONYMS.update(provider_details.KEYWORD_SYNONYMS)
 
     def _search_providers_with_keyword(providers_list, kw_lower, coords_val, radius, is_county_val, county_name):
         """Inner search function for a single keyword."""
@@ -325,8 +336,10 @@ def _handle_search_providers(
                 if not all(word in searchable for word in keyword_words):
                     from fuzzywuzzy import fuzz
                     title_lower = (p.title or "").lower()
-                    if fuzz.partial_ratio(kw_lower, title_lower) < 75:
-                        continue
+                    if fuzz.partial_ratio(provider_details.title_words(kw_lower), title_lower) < 75:
+                        if not provider_details.website_match(p, kw_lower):
+                            continue
+                        website_only.add(p.id)
             if p.online_only:
                 online.append((p, 0.0))
             elif p.latitude and p.longitude:
@@ -365,24 +378,27 @@ def _handle_search_providers(
             continue
         filtered_providers.append(p)
 
-    # Search with primary keyword
-    local_results, online_results = _search_providers_with_keyword(
-        filtered_providers, keyword_lower, coords, radius_miles, is_county, name
-    )
+    def _search(candidates):
+        """Primary keyword, then related terms if it finds nothing. Returns (local, online, related term used)."""
+        local, online = _search_providers_with_keyword(
+            candidates, keyword_lower, coords, radius_miles, is_county, name
+        )
+        if keyword_lower and not local and not online:
+            for key, synonyms in KEYWORD_SYNONYMS.items():
+                if key in keyword_lower or keyword_lower in key:
+                    for syn in synonyms:
+                        local, online = _search_providers_with_keyword(
+                            candidates, syn, coords, radius_miles, is_county, name
+                        )
+                        if local or online:
+                            return local, online, syn
+                    break
+        return local, online, None
 
-    # Synonym fallback: if keyword search returned nothing, try related terms
-    synonym_used = None
-    if keyword_lower and not local_results and not online_results:
-        for key, synonyms in KEYWORD_SYNONYMS.items():
-            if key in keyword_lower or keyword_lower in key:
-                for syn in synonyms:
-                    local_results, online_results = _search_providers_with_keyword(
-                        filtered_providers, syn, coords, radius_miles, is_county, name
-                    )
-                    if local_results or online_results:
-                        synonym_used = syn
-                        break
-                break
+    (local_results, online_results, synonym_used), dropped = _search_with_features(
+        filtered_providers, features, _search
+    )
+    kept = [f for f in features if f not in dropped]
 
     # Sort local by distance, then append online providers after.
     # Ties on distance are common (whole towns share one coordinate), so break
@@ -395,8 +411,9 @@ def _handle_search_providers(
         title = (p.title or "").lower()
         return any(term in title for term in query_terms)
 
-    local_results.sort(key=lambda x: (round(x[1], 1), not _matches_location_name(x[0]), x[0].title or ""))
-    online_results.sort(key=lambda x: x[0].title)  # alphabetical for online
+    # website_only is empty unless provider details are on: listings that say the word come first.
+    local_results.sort(key=lambda x: (x[0].id in website_only, round(x[1], 1), not _matches_location_name(x[0]), x[0].title or ""))
+    online_results.sort(key=lambda x: (x[0].id in website_only, x[0].title))  # alphabetical for online
 
     # Prioritize local results; only fill remaining slots with online
     max_local = min(len(local_results), 8)  # Reserve most slots for local
@@ -412,11 +429,14 @@ def _handle_search_providers(
         keyword_text = f" for '{keyword}'" if keyword else ""
         if efa_only:
             keyword_text += " tagged as EFA providers"
+        if features:
+            keyword_text += f" ({provider_details.words(features)})"
         return (
             f"No providers found near {name.title()}{keyword_text} matching your criteria.{nearby_text} "
             "Note: this search only covers the EdOpt.org provider directory, which is growing but may not yet include all specialized providers. "
             "Online and statewide options may also be worth a look."
             + (EFA_NOTE if efa_only else "")
+            + (provider_details.NOTE if features else "")
         )
 
     # Label sections for clarity
@@ -424,8 +444,9 @@ def _handle_search_providers(
     n_online = sum(1 for p, d in results if p.online_only)
     total_matches = len(local_results) + len(online_results)
     if total_matches > len(results):
+        closest = "" if website_only else " closest"  # those are listed last, whatever their distance
         header = (
-            f"Showing the {len(results)} closest of {total_matches} education provider(s) "
+            f"Showing the {len(results)}{closest} of {total_matches} education provider(s) "
             f"near {name.title()}:\n"
         )
     else:
@@ -433,6 +454,12 @@ def _handle_search_providers(
     if synonym_used:
         header = f"No exact matches for '{keyword}', but found {len(results)} related provider(s) (matched on '{synonym_used}') near {name.title()}:\n"
     lines = [header]
+    lines.extend(_feature_header(features, dropped))
+    if features and not local_results:
+        lines.append(
+            f"None of these is within {radius_miles} miles of {name.title()}: they are online or statewide. "
+            "A larger radius_miles may find in-person ones.\n"
+        )
     if n_local > 0 and n_online > 0:
         lines.append("**Local Options:**\n")
 
@@ -475,6 +502,10 @@ def _handle_search_providers(
         if p.description:
             desc = p.description[:200] + "..." if len(p.description) > 200 else p.description
             parts.append(f"Description: {desc}")
+        if p.id in website_only:
+            parts.extend(provider_details.website_match_lines(p))
+        parts.extend(provider_details.feature_lines(p, kept, dropped))
+        parts.extend(provider_details.topic_lines(p, topics))
 
         lines.append(f"- {line}")
         for part in parts:
@@ -495,8 +526,41 @@ def _handle_search_providers(
         )
     if efa_only:
         lines.append(EFA_NOTE)
+    if features or topics or website_only:
+        lines.append(provider_details.NOTE)
 
     return "\n".join(lines)
+
+
+def _search_with_features(providers, features, search):
+    """Run search on the listings that state every feature. If that finds nothing, drop as few features as
+    possible, preferring the choice that leaves the most listings. Returns (search result, dropped features)."""
+    from itertools import combinations
+
+    for n_dropped in range(len(features) + 1):
+        best, best_dropped = None, []
+        for dropped in combinations(features, n_dropped):
+            kept = [f for f in features if f not in dropped]
+            result = search([p for p in providers if provider_details.has_features(p, kept, dropped)])
+            found = len(result[0]) + len(result[1])
+            if found and (best is None or found > len(best[0]) + len(best[1])):
+                best, best_dropped = result, list(dropped)
+        if best:
+            return best, best_dropped
+    return ([], [], None), []
+
+
+def _feature_header(features, dropped) -> list:
+    if not features:
+        return []
+    if not dropped:
+        return [f"All of these state: {provider_details.words(features)}.\n"]
+    kept = [f for f in features if f not in dropped]
+    return [
+        f"[DROPPED: {provider_details.words(dropped)}. No listing found here states everything asked for, so these "
+        + (f"state {provider_details.words(kept)}" if kept else "match only the rest of the search")
+        + ". Tell the user which one was dropped. Not stated is not the same as no.]\n"
+    ]
 
 
 def _handle_statewide_provider_query(
@@ -504,6 +568,8 @@ def _handle_statewide_provider_query(
     style: str = "any",
     keyword: str = None,
     efa_only: bool = False,
+    features: list = None,
+    topics: list = None,
 ) -> str:
     """Answer 'what's on your list / how many providers' at the NH level.
 
@@ -512,6 +578,9 @@ def _handle_statewide_provider_query(
     """
     grade_num = _parse_grade_input(grade)
     keyword_lower = keyword.strip().lower() if keyword else None
+    details_on = provider_details.is_on()
+    features = provider_details.clean_choice(features, provider_details.FEATURES) if details_on else []
+    topics = provider_details.clean_choice(topics, provider_details.TOPICS) if details_on else []
 
     db = SessionLocal()
     try:
@@ -529,10 +598,15 @@ def _handle_statewide_provider_query(
         if keyword_lower:
             searchable = " ".join(filter(None, [p.title, p.description, p.styles_raw])).lower()
             if not all(w in searchable for w in keyword_lower.split()):
-                continue
+                related = provider_details.KEYWORD_SYNONYMS.get(keyword_lower.split()[0], []) if details_on else []
+                if not any(provider_details.website_match(p, k) for k in [keyword_lower, *related]):
+                    continue
         if efa_only and not _takes_efa(p):
             continue
         filtered.append(p)
+
+    (filtered, _, _), dropped = _search_with_features(filtered, features, lambda ps: (ps, [], None))
+    kept = [f for f in features if f not in dropped]
 
     total = len(filtered)
     style_counts = {}
@@ -557,6 +631,7 @@ def _handle_statewide_provider_query(
         f"**EdOpt.org directory — New Hampshire overview{filter_suffix}:**\n",
         f"**{total:,} total providers** in the directory.",
     ]
+    lines.extend(_feature_header(features, dropped))
     if style_counts and not (style and style != "any"):
         breakdown = ", ".join(
             f"{c:,} {s}" for s, c in sorted(style_counts.items(), key=lambda x: -x[1])
@@ -574,9 +649,24 @@ def _handle_statewide_provider_query(
             if p.description:
                 desc = (p.description[:160] + "...") if len(p.description) > 160 else p.description
                 lines.append(f"  - {desc}")
+            for part in provider_details.feature_lines(p, kept, dropped) + provider_details.topic_lines(p, topics):
+                lines.append(f"  - {part}")
         if len(online) > 15:
             lines.append(f"- ...and {len(online) - 15} more online options.")
         lines.append("")
+
+    if features:
+        # Without this, a statewide question about a feature would count local providers but never name one.
+        local = sorted((p for p in filtered if not p.online_only), key=lambda p: (p.title or "").lower())
+        if local:
+            lines.append(f"**{len(local)} local provider(s)**, by name:\n")
+            for p in local[:15]:
+                lines.append(f"- [{p.title}]({p.url})" + (f" ({p.address})" if p.address else ""))
+                for part in provider_details.feature_lines(p, kept, dropped) + provider_details.topic_lines(p, topics):
+                    lines.append(f"  - {part}")
+            if len(local) > 15:
+                lines.append(f"- ...and {len(local) - 15} more. Ask for the user's town to narrow the list.")
+            lines.append("")
 
     lines.append(
         "To see *local* options (brick-and-mortar schools, tutoring, enrichment near you), "
@@ -584,6 +674,8 @@ def _handle_statewide_provider_query(
     )
     if efa_only:
         lines.append(EFA_NOTE)
+    if features or topics:
+        lines.append(provider_details.NOTE)
     return "\n".join(lines)
 
 
@@ -596,7 +688,7 @@ def _normalize_provider_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 
-def _format_provider_detail(p) -> str:
+def _format_provider_detail(p, topics=()) -> str:
     """Render one provider as a markdown bullet with its EdOpt profile link."""
     line = f"**{p.title}**"
     if p.url:
@@ -626,13 +718,16 @@ def _format_provider_detail(p) -> str:
     if p.description:
         desc = p.description[:300] + "..." if len(p.description) > 300 else p.description
         parts.append(f"Description: {desc}")
+    parts.extend(provider_details.topic_lines(p, topics))
+    if not topics and provider_details.more_topics(p):
+        parts.append(provider_details.more_topics(p))
 
     out = [f"- {line}"]
     out.extend(f"  - {part}" for part in parts)
     return "\n".join(out)
 
 
-def _handle_lookup_provider(name: str) -> str:
+def _handle_lookup_provider(name: str, topics: list = None) -> str:
     """Find a provider by name across the whole directory — no location needed.
 
     search_providers requires a location and a radius, so a user who names a
@@ -640,6 +735,8 @@ def _handle_lookup_provider(name: str) -> str:
     """
     from fuzzywuzzy import fuzz
 
+    topics = provider_details.clean_choice(topics, provider_details.TOPICS) if provider_details.is_on() else []
+    note = provider_details.NOTE if topics else ""
     query = _normalize_provider_name(name)
     if not query:
         return "Please provide a provider name to look up."
@@ -679,11 +776,11 @@ def _handle_lookup_provider(name: str) -> str:
         )
 
     if len(matches) == 1:
-        return f"Found in the EdOpt.org directory:\n\n{_format_provider_detail(matches[0])}"
+        return f"Found in the EdOpt.org directory:\n\n{_format_provider_detail(matches[0], topics)}{note}"
 
     lines = [f"Found {len(matches)} possible matches for '{name}' in the EdOpt.org directory:\n"]
-    lines.extend(_format_provider_detail(p) for p in matches[:8])
-    return "\n".join(lines)
+    lines.extend(_format_provider_detail(p, topics) for p in matches[:8])
+    return "\n".join(lines) + note
 
 
 def _handle_lookup_rsa(

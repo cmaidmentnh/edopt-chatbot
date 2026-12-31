@@ -37,5 +37,13 @@ Chatbot for EdOpt.org — helps NH families explore education options. Uses Clau
   leaves the old set in place. Restart the service afterwards: it reads embeddings only at startup.
 - The model is cached in `data/model_cache` (`HF_HOME`, set in `config.py`); the service user has no home folder.
 
+## What providers say on their own websites (off unless switched on)
+- `provider_details.py` adds a features filter and exact quotes (cost, schedule, ages and so on) to the provider
+  tools. `PROVIDER_DETAILS=on` in `.env` turns it on; anything else is off, and then nothing changes. Restart after
+  changing it or the file.
+- The data is `data/provider_details.json`, made by `load_provider_details.py` from an EdOpt volunteer's two
+  spreadsheets plus our own check of them. THIS REPO IS PUBLIC: never commit any of these files.
+- A blank means "not stated", never "no". Only EdOpt's own tag counts for `efa_only`.
+
 ## Tests
 - `python3 -m pytest tests` (no network, no keys)

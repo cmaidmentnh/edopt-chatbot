@@ -31,6 +31,14 @@ GENCOURT_DB = os.getenv("GENCOURT_DB", "")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "edopt_chatbot.db")
 DATABASE_URL = f"sqlite:///{DATABASE_PATH}"
 
+# What providers say on their own websites (see provider_details.py). Off unless "on".
+# The file comes from load_provider_details.py and is never committed.
+PROVIDER_DETAILS = os.getenv("PROVIDER_DETAILS", "off").strip().lower() == "on"
+PROVIDER_DETAILS_PATH = os.getenv(
+    "PROVIDER_DETAILS_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "provider_details.json"),
+)
+
 # Embeddings
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 EMBEDDING_DIMS = 384

@@ -12,12 +12,16 @@ import anthropic
 from config import ANTHROPIC_API_KEY, CLAUDE_MODEL, MAX_HISTORY_TURNS, MAX_TOKENS
 from models import SessionLocal, ChatSession, ChatMessage
 from system_prompt import build_system_prompt
+import provider_details
 from tools import TOOLS, execute_tool
 
 logger = logging.getLogger(__name__)
 
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-SYSTEM_BLOCKS = [{"type": "text", "text": build_system_prompt(), "cache_control": {"type": "ephemeral"}}]
+if provider_details.is_on():
+    TOOLS = provider_details.with_details(TOOLS)
+SYSTEM_PROMPT = build_system_prompt() + (provider_details.PROMPT if provider_details.is_on() else "")
+SYSTEM_BLOCKS = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
 
 # A trailing question sentence stuck on the end of a longer paragraph.
 _TRAILING_QUESTION = re.compile(r"(?<=[.!?])\s+([^.!?]{3,200}\?)$")
