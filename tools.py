@@ -514,6 +514,8 @@ def _handle_search_providers(
             parts.extend(provider_details.website_match_lines(p))
         parts.extend(provider_details.feature_lines(p, kept, dropped))
         parts.extend(provider_details.topic_lines(p, topics))
+        if not topics and provider_details.more_topics(p):
+            parts.append(provider_details.more_topics(p))
 
         lines.append(f"- {line}")
         for part in parts:

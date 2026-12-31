@@ -110,13 +110,13 @@ def test_features_say_what_they_rest_on(on):
     out = search(features=["part_time"])
     assert "Maple Barn" in out and "Birch Room" in out and "Cedar Hall" not in out
     assert '"two days a week" ([their page](https://p.example/a), read December 31, 2026)' in out
-    assert "Not stated\" means" in out
+    assert "never that the provider does not offer" in out
 
 
 def test_the_feature_that_was_dropped_is_named(on):
     out = search(features=["part_time", "boarding"])
     assert "[DROPPED: boarding." in out and "Maple Barn" in out
-    assert "Boarding: not stated, ask the provider" in out
+    assert "Boarding: we have not seen this stated, ask the provider" in out
 
 
 def test_asking_for_secular_never_shows_a_religious_school(on):
@@ -174,7 +174,7 @@ def lookup(name, **kw):
 def test_lookup_quotes_only_what_was_asked(on):
     out = lookup("Maple Barn", topics=["cost", "ages"])
     assert '"$50 a day" ([their page](https://p1.example/cost), read December 31, 2026)' in out
-    assert "Ages: not stated in what we have read, ask the provider" in out
+    assert "Ages: we do not have this, ask the provider" in out
     assert "EFA funds" not in out
     plain = lookup("Maple Barn")
     assert "$50" not in plain and "(topics): cost" in plain and "efa" not in plain.split("(topics)")[1]
@@ -190,7 +190,7 @@ def test_old_answers_about_openings_are_not_shown(on, monkeypatch):
     entry["openings"] = {**q("three spots left"), "read_on": date.today().isoformat()}
     assert "three spots left" in lookup("Maple Barn", topics=["openings"])
     entry["openings"]["read_on"] = "2020-01-01"
-    assert "Openings: not stated" in lookup("Maple Barn", topics=["openings"])
+    assert "Openings: we do not have this" in lookup("Maple Barn", topics=["openings"])
 
 
 # ---- the loader

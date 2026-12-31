@@ -197,7 +197,7 @@ def feature_lines(p, features, dropped=()) -> list:
         if e:
             label = _label(f)
             out.append(f"{label}: their website says {_quote(e)}" if e.get("quote") else f"{label}: {e['basis']}")
-    out += [f"{_label(f)}: not stated, ask the provider"
+    out += [f"{_label(f)}: we have not seen this stated, ask the provider"
             for f in dropped if evidence(p, f) is None]
     return out
 
@@ -211,7 +211,7 @@ def topic_lines(p, topics) -> list:
         found = [answers[q] for q in questions if q in answers and _still_good(t, answers[q])]
         out += [f"{label}, in the provider's words: {_quote(a)}" for a in found]
         if not found:
-            out.append(f"{label}: not stated in what we have read, ask the provider")
+            out.append(f"{label}: we do not have this, ask the provider")
     return out
 
 
@@ -224,7 +224,8 @@ def more_topics(p) -> str:
 
 NOTE = (
     "\n[FROM PROVIDERS' WEBSITES: repeat quotes word for word with the page link and the date read, and suggest "
-    "confirming with the provider. \"Not stated\" means we did not find it; never say a provider does not offer it.]"
+    "confirming with the provider. Where we do not have something, say \"I don't have their price\" (or schedule, or "
+    "openings): never that the provider does not offer, state, post or publish it.]"
 )
 WEBSITE_MATCH_LINE = (
     "Found by a word on its website, not in its EdOpt listing. Do not say what it offers beyond what is shown here"
@@ -240,7 +241,8 @@ PROMPT = """
 WHAT PROVIDERS SAY ON THEIR OWN WEBSITES:
 - When a family asks for something in the features list of search_providers (part time, secular, summer, and so on), pass it in features rather than keyword. When they ask about cost, schedule, ages, applying, openings, financial help or special needs, pass those topics to lookup_provider or search_providers. Pass only what they asked about.
 - Give a provider's words as an exact quote with its page link and the date it was read, and say once to confirm with the provider. Do not add up, convert or compare prices, and do not guess whether a price is per week, month or year. A price quote may cover only one program or age group: say so and point to the page for the rest.
-- "Not stated" means we did not find it. NEVER say or imply that a provider does not offer something, has no openings or has no aid because it is not stated.
+- What we have is incomplete: some websites could not be read. When something is missing, say "I don't have their price" (or schedule, openings, aid). NEVER say a provider does not offer it, and never say it is not on their website, not stated online or not posted.
+- Before saying you don't have something about a provider, look it up: call lookup_provider with that topic. When the question is about several providers you named, look up each one, all in the same step, and never answer for one you did not look up.
 - When the result says a feature was dropped, tell the family which one before listing the providers.
 - Pass the efa topic only when the family asked about EFAs. A provider's own words about EFAs are not proof that it is approved now."""
 

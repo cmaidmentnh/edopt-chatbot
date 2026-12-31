@@ -6,11 +6,13 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
+from difflib import get_close_matches
+from urllib.parse import urlsplit
 
 import anthropic
 
 from config import ANTHROPIC_API_KEY, CLAUDE_MODEL, MAX_HISTORY_TURNS, MAX_TOKENS
-from models import SessionLocal, ChatSession, ChatMessage
+from models import SessionLocal, ChatSession, ChatMessage, Provider
 from system_prompt import build_system_prompt
 import provider_details
 from tools import TOOLS, execute_tool
@@ -112,6 +114,72 @@ def emphasize_closing_question(answer: str) -> str:
         body.pop()
 
     return "\n".join(body + ["", question]) if body else question
+
+
+_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)")
+_URL = re.compile(r"https?://[^\s)\]\"'<>]+")
+
+
+def _host(url: str) -> str:
+    return re.sub(r"^www\.", "", (urlsplit(url).hostname or "").lower()).rstrip(".")
+
+
+def check_links(answer: str, seen_text: str, provider_urls: list) -> str:
+    """Correct or remove links the model mistyped.
+
+    It copies web addresses letter by letter and sometimes gets one wrong, which
+    sends a family to somebody else's site. A link must be to a website that is
+    in the directory or that the model was shown, and an EdOpt listing link must
+    be a real listing. One that is nearly right is corrected; otherwise only the
+    words are kept.
+    """
+    profiles = {u.rstrip("/"): u for u in provider_urls if "edopt.org/provider/" in u}
+    hosts = {}
+    for url in [*provider_urls, *_URL.findall(seen_text), "https://edopt.org/", "https://chatbot.edopt.org/"]:
+        try:
+            hosts.setdefault(_host(url), (urlsplit(url).hostname or "").rstrip("."))
+        except ValueError:
+            continue
+
+    def fix(match):
+        text, url = match.groups()
+        try:
+            host = _host(url)
+        except ValueError:
+            return text
+        if host == "edopt.org" and "/provider/" in url:
+            if url.rstrip("/") in profiles:
+                return match.group(0)
+            near = get_close_matches(url.rstrip("/"), profiles, n=1, cutoff=0.95)
+            logger.warning(f"Link to a listing that does not exist: {url}")
+            return f"[{text}]({profiles[near[0]]})" if near else text
+        if host in hosts:
+            return match.group(0)
+        near = get_close_matches(host, hosts, n=1, cutoff=0.9)
+        logger.warning(f"Link to a website not in the directory: {url}")
+        return f"[{text}]({url.replace(urlsplit(url).netloc, hosts[near[0]], 1)})" if near else text
+
+    return _LINK.sub(fix, answer)
+
+
+def _provider_urls() -> list:
+    db = SessionLocal()
+    try:
+        rows = db.query(Provider.url, Provider.website, Provider.contact_page).all()
+    finally:
+        db.close()
+    return [u for row in rows for u in row if u and u.startswith("http")]
+
+
+def _seen_text(messages: list) -> str:
+    """Everything the model was given to read in this conversation."""
+    parts = [SYSTEM_PROMPT]
+    for m in messages:
+        if isinstance(m["content"], str):
+            parts.append(m["content"])
+        elif m["role"] == "user":
+            parts.extend(str(b.get("content") or "") for b in m["content"])
+    return "\n".join(parts)
 
 
 def get_or_create_session(session_id: str, ip_address: str = None) -> str:
@@ -253,6 +321,8 @@ async def process_chat(session_id: str, user_message: str, ip_address: str = Non
         )
         answer = repair_truncated_answer(answer)
 
+    if _LINK.search(answer):
+        answer = check_links(answer, _seen_text(messages), _provider_urls())
     answer = emphasize_closing_question(answer)
 
     # Save messages to DB
