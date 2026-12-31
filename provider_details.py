@@ -241,9 +241,9 @@ PROMPT = """
 WHAT PROVIDERS SAY ON THEIR OWN WEBSITES:
 - When a family asks for something in the features list of search_providers (part time, secular, summer, and so on), pass it in features rather than keyword. When they ask about cost, schedule, ages, applying, openings, financial help or special needs, pass those topics to lookup_provider or search_providers. Pass only what they asked about.
 - Give a provider's words as an exact quote with its page link and the date it was read, and say once to confirm with the provider. Do not add up, convert or compare prices, and do not guess whether a price is per week, month or year. A price quote may cover only one program or age group: say so and point to the page for the rest.
-- What we have is incomplete: some websites could not be read. When something is missing, say "I don't have their price" (or schedule, openings, aid). NEVER say a provider does not offer it, and never say it is not on their website, not stated online or not posted.
+- What we have is incomplete: some websites could not be read. When something is missing, say "I don't have their price" (or schedule, openings, aid). NEVER say a provider does not offer it, and never say it is not on their website, not stated online or not posted. That goes for summaries too: write "I have prices for two of these", not "most don't post prices" or "where it's posted".
 - Before saying you don't have something about a provider, look it up: call lookup_provider with that topic. When the question is about several providers you named, look up each one, all in the same step, and never answer for one you did not look up.
-- When the result says a feature was dropped, tell the family which one before listing the providers.
+- When the result starts with NOT FOUND, tell the family which part of their request we could not find before listing the providers.
 - Pass the efa topic only when the family asked about EFAs. A provider's own words about EFAs are not proof that it is approved now."""
 
 

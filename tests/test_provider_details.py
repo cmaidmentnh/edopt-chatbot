@@ -115,13 +115,13 @@ def test_features_say_what_they_rest_on(on):
 
 def test_the_feature_that_was_dropped_is_named(on):
     out = search(features=["part_time", "boarding"])
-    assert "[DROPPED: boarding." in out and "Maple Barn" in out
+    assert "[NOT FOUND: boarding." in out and "Maple Barn" in out
     assert "Boarding: we have not seen this stated, ask the provider" in out
 
 
 def test_asking_for_secular_never_shows_a_religious_school(on):
     out = search(features=["part_time", "secular"])
-    assert "[DROPPED: secular." in out and "Maple Barn" in out and "Birch Room" not in out
+    assert "[NOT FOUND: secular." in out and "Maple Barn" in out and "Birch Room" not in out
 
 
 def test_only_online_matches_are_said_to_be_online(on):

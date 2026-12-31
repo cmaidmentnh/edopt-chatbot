@@ -574,9 +574,9 @@ def _feature_header(features, dropped) -> list:
         return [f"All of these state: {provider_details.words(features)}.\n"]
     kept = [f for f in features if f not in dropped]
     return [
-        f"[DROPPED: {provider_details.words(dropped)}. No listing found here states everything asked for, so these "
+        f"[NOT FOUND: {provider_details.words(dropped)}. We have not seen a listing here that states everything asked for, so these "
         + (f"state {provider_details.words(kept)}" if kept else "match only the rest of the search")
-        + ". Tell the user which one was dropped. Not stated is not the same as no.]\n"
+        + ". Tell the user which part we could not find; it does not mean these providers lack it.]\n"
     ]
 
 
