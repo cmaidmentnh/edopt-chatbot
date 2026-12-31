@@ -9,7 +9,7 @@ import logging
 from datetime import datetime, timezone
 from sqlalchemy import text
 
-from models import engine, SessionLocal, Provider
+from models import engine, remove_gone, SessionLocal, Provider
 from wp_client import fetch_styles, fetch_all_providers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -50,8 +50,9 @@ def main():
             else:
                 db.add(Provider(**p, ingested_at=datetime.now(timezone.utc)))
                 created += 1
+        gone = remove_gone(db, Provider, [p["id"] for p in providers])
         db.commit()
-        log.info(f"Upserted: {updated} updated, {created} created, {with_cp} have contact_page")
+        log.info(f"Upserted: {updated} updated, {created} created, {gone} removed, {with_cp} have contact_page")
     finally:
         db.close()
 

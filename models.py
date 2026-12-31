@@ -1,3 +1,4 @@
+import logging
 from sqlalchemy import (
     create_engine, Column, Integer, Float, Text, Boolean,
     String, DateTime, LargeBinary, UniqueConstraint, Index
@@ -221,3 +222,22 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def remove_gone(db, model, live_ids, **where) -> int:
+    """Delete rows EdOpt.org no longer publishes, so the chatbot stops recommending them.
+
+    A short or empty answer from WordPress must never empty the table, so nothing is
+    deleted when more than a tenth of the stored rows (and more than five) would go.
+    """
+    stored = {row_id for (row_id,) in db.query(model.id).filter_by(**where)}
+    gone = stored - set(live_ids)
+    if not gone:
+        return 0
+    if len(gone) > max(5, len(stored) // 10):
+        logging.getLogger("models").error(
+            f"{model.__tablename__}: {len(gone)} of {len(stored)} rows are missing from WordPress; kept them all"
+        )
+        return 0
+    db.query(model).filter(model.id.in_(gone)).delete(synchronize_session=False)
+    return len(gone)

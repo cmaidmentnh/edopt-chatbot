@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from sqlalchemy import func
 
 from models import (
-    init_db, SessionLocal, Provider, ContentPage, StyleTaxonomy,
+    init_db, remove_gone, SessionLocal, Provider, ContentPage, StyleTaxonomy,
     RSASection, Legislation, LegislationSponsor, ContentEmbedding,
     EducationStatistic,
 )
@@ -66,8 +66,9 @@ def ingest_wordpress(db):
             existing.ingested_at = datetime.now(timezone.utc)
         else:
             db.add(Provider(**p, ingested_at=datetime.now(timezone.utc)))
+    gone = remove_gone(db, Provider, [p["id"] for p in providers])
     db.commit()
-    logger.info(f"Stored {len(providers)} providers")
+    logger.info(f"Stored {len(providers)} providers, removed {gone} no longer published")
 
     # Fetch posts
     logger.info("Fetching posts...")
@@ -80,8 +81,9 @@ def ingest_wordpress(db):
             existing.ingested_at = datetime.now(timezone.utc)
         else:
             db.add(ContentPage(**p, ingested_at=datetime.now(timezone.utc)))
+    gone = remove_gone(db, ContentPage, [p["id"] for p in posts], content_type="post")
     db.commit()
-    logger.info(f"Stored {len(posts)} posts")
+    logger.info(f"Stored {len(posts)} posts, removed {gone} no longer published")
 
     # Fetch pages
     logger.info("Fetching pages...")
@@ -94,8 +96,9 @@ def ingest_wordpress(db):
             existing.ingested_at = datetime.now(timezone.utc)
         else:
             db.add(ContentPage(**p, ingested_at=datetime.now(timezone.utc)))
+    gone = remove_gone(db, ContentPage, [p["id"] for p in pages], content_type="page")
     db.commit()
-    logger.info(f"Stored {len(pages)} pages")
+    logger.info(f"Stored {len(pages)} pages, removed {gone} no longer published")
 
     return len(providers), len(posts), len(pages)
 
