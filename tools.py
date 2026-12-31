@@ -57,6 +57,13 @@ TOOLS = [
                     "type": "string",
                     "description": "Optional keyword to filter results by relevance (e.g., 'Spanish', 'piano', 'math tutoring'). Only returns providers whose name or description matches.",
                 },
+                "efa_only": {
+                    "type": "boolean",
+                    "description": (
+                        "Set to true when the user wants providers that take Education Freedom Accounts (EFAs): "
+                        "returns only listings tagged as EFA providers. Omit otherwise."
+                    ),
+                },
             },
             "required": ["location"],
         },
@@ -254,18 +261,30 @@ def _parse_grade_input(grade_str: str) -> int | None:
         return None
 
 
+EFA_TAG = "education freedom account provider"
+EFA_NOTE = (
+    "\n[EFA FILTER: these are the listings tagged as EFA providers on EdOpt.org. A provider without the tag may "
+    "still take EFAs, so never say one does not. Suggest confirming with the provider before enrolling.]"
+)
+
+
+def _takes_efa(p) -> bool:
+    return EFA_TAG in (p.styles_raw or "").lower()
+
+
 def _handle_search_providers(
     location: str,
     grade: str = None,
     style: str = "any",
     radius_miles: int = 20,
     keyword: str = None,
+    efa_only: bool = False,
 ) -> str:
     """Search for education providers near a location."""
     # Statewide queries ("NH", "New Hampshire", "statewide", etc.) return the
     # full directory count plus online/statewide providers.
     if is_statewide_query(location):
-        return _handle_statewide_provider_query(grade=grade, style=style, keyword=keyword)
+        return _handle_statewide_provider_query(grade=grade, style=style, keyword=keyword, efa_only=efa_only)
 
     name, coords, is_county = normalize_location(location)
     if coords is None:
@@ -342,6 +361,8 @@ def _handle_search_providers(
         if style and style != "any":
             if p.education_style and p.education_style != style:
                 continue
+        if efa_only and not _takes_efa(p):
+            continue
         filtered_providers.append(p)
 
     # Search with primary keyword
@@ -389,10 +410,13 @@ def _handle_search_providers(
         if not is_county:
             nearby_text = f" Try expanding your search radius beyond {radius_miles} miles, or search by county."
         keyword_text = f" for '{keyword}'" if keyword else ""
+        if efa_only:
+            keyword_text += " tagged as EFA providers"
         return (
             f"No providers found near {name.title()}{keyword_text} matching your criteria.{nearby_text} "
             "Note: this search only covers the EdOpt.org provider directory, which is growing but may not yet include all specialized providers. "
             "Online and statewide options may also be worth a look."
+            + (EFA_NOTE if efa_only else "")
         )
 
     # Label sections for clarity
@@ -469,6 +493,8 @@ def _handle_search_providers(
             "do NOT tell the user these are the only matches. Offer to show the rest, or suggest "
             "narrowing by town or grade.]"
         )
+    if efa_only:
+        lines.append(EFA_NOTE)
 
     return "\n".join(lines)
 
@@ -477,6 +503,7 @@ def _handle_statewide_provider_query(
     grade: str = None,
     style: str = "any",
     keyword: str = None,
+    efa_only: bool = False,
 ) -> str:
     """Answer 'what's on your list / how many providers' at the NH level.
 
@@ -503,6 +530,8 @@ def _handle_statewide_provider_query(
             searchable = " ".join(filter(None, [p.title, p.description, p.styles_raw])).lower()
             if not all(w in searchable for w in keyword_lower.split()):
                 continue
+        if efa_only and not _takes_efa(p):
+            continue
         filtered.append(p)
 
     total = len(filtered)
@@ -520,6 +549,8 @@ def _handle_statewide_provider_query(
         filters_note.append(f"{style} style")
     if keyword:
         filters_note.append(f"keyword '{keyword}'")
+    if efa_only:
+        filters_note.append("tagged as EFA providers")
     filter_suffix = f" matching {', '.join(filters_note)}" if filters_note else ""
 
     lines = [
@@ -551,6 +582,8 @@ def _handle_statewide_provider_query(
         "To see *local* options (brick-and-mortar schools, tutoring, enrichment near you), "
         "tell me your town or county and I'll search within a radius."
     )
+    if efa_only:
+        lines.append(EFA_NOTE)
     return "\n".join(lines)
 
 
