@@ -367,6 +367,10 @@
                     <div class="check"></div>
                     <div class="label">More flexibility (when and where learning occurs)</div>
                 </div>
+                <div class="option" onclick="toggle(this)" data-value="social_emotional_q4" data-theme="whole_child">
+                    <div class="check"></div>
+                    <div class="label">Social and emotional needs will be better met</div>
+                </div>
             </div>
             <div class="nav-row">
                 <button class="btn btn-secondary" onclick="prevQ(4)">Back</button>
@@ -456,6 +460,10 @@
                     <div class="check"></div>
                     <div class="label">Affording tuition</div>
                 </div>
+            </div>
+            <div id="q6-biggest" hidden>
+                <h3 style="margin-top:24px;">Which of these is the biggest?</h3>
+                <div class="options" id="q6-biggest-options"></div>
             </div>
             <div class="nav-row">
                 <button class="btn btn-secondary" onclick="prevQ(6)">Back</button>
@@ -656,9 +664,34 @@
                 afford: o.dataset.afford || null,
             }));
 
+            if (qKey === 'q6') askBiggest();
+
             // Enable/disable next button
             const nextBtn = document.getElementById('next-' + qKey);
-            if (nextBtn) nextBtn.disabled = selectedCount === 0;
+            if (nextBtn) nextBtn.disabled = selectedCount === 0 || (qKey === 'q6' && !answers.q6_biggest);
+        }
+
+        // Q6 allows three answers, so ask which one matters most. With one answer, that is the biggest.
+        let saidBiggest = null;
+        function askBiggest() {
+            const picked = answers.q6 || [];
+            if (picked.length < 2) saidBiggest = null;
+            answers.q6_biggest = picked.length === 1 ? picked[0] : (picked.find(a => a.value === saidBiggest) || null);
+            document.getElementById('q6-biggest').hidden = picked.length < 2;
+            const box = document.getElementById('q6-biggest-options');
+            box.replaceChildren();
+            picked.forEach(a => {
+                const opt = document.createElement('div');
+                opt.className = 'option' + (answers.q6_biggest === a ? ' selected' : '');
+                opt.innerHTML = '<div class="check"></div><div class="label"></div>';
+                opt.querySelector('.label').textContent = a.label;
+                opt.onclick = () => {
+                    saidBiggest = a.value;
+                    askBiggest();
+                    document.getElementById('next-q6').disabled = false;
+                };
+                box.appendChild(opt);
+            });
         }
 
         function nextQ(n) {
@@ -741,10 +774,13 @@
             (answers.q3 || []).concat(answers.q4 || []).forEach(a => {
                 if (a.theme) themes[a.theme]++;
             });
+            // Q3 and Q4 offer 4 academics, 5 personalization and 2 social and emotional choices, so compare the
+            // share of each that was ticked. A tie goes to the one with more ticks.
+            const offered = { academics: 4, personalization: 5, whole_child: 2 };
             let topTheme = 'personalization';
-            let topCount = 0;
-            for (const [key, count] of Object.entries(themes)) {
-                if (count > topCount) { topTheme = key; topCount = count; }
+            for (const key of Object.keys(themes)) {
+                const lead = themes[key] / offered[key] - themes[topTheme] / offered[topTheme];
+                if (lead > 0 || (lead === 0 && themes[key] > themes[topTheme])) topTheme = key;
             }
             const dirNames = {
                 academics: 'Academics & Support',
@@ -799,11 +835,10 @@
                 document.getElementById('activation-desc').textContent = 'Right now the obstacles are bigger than the momentum. Before looking for specific programs, it would help to talk with someone who can walk you through your options and clear up the unknowns.';
             }
 
-            // Bottleneck (top Q6 selection)
-            const q6Answers = answers.q6 || [];
+            // Bottleneck: the Q6 answer they called the biggest
             let bottleneck = 'awareness';
-            if (q6Answers.length > 0) {
-                const top = q6Answers[0].value;
+            if (answers.q6_biggest) {
+                const top = answers.q6_biggest.value;
                 if (['awareness_types', 'awareness_providers'].includes(top)) bottleneck = 'awareness';
                 else if (['comparing', 'visualizing', 'visiting', 'enrolled_families'].includes(top)) bottleneck = 'fit';
                 else if (top === 'affording_tuition') bottleneck = 'affordability';
@@ -824,7 +859,7 @@
             } else if (bottleneck === 'fit') {
                 adviceEl.innerHTML = '<h4>Your Next Step</h4><p>You know options exist, but you\'re not sure which one is right for your child. Look beyond brochures — ask about class sizes, how they handle different learners, and whether you can visit or talk to current families.</p>';
             } else if (bottleneck === 'affordability') {
-                adviceEl.innerHTML = '<h4>Your Next Step</h4><p>Cost is real, but it may be more manageable than you think. NH\'s Education Freedom Account (EFA) gives families about $5,200 per child for approved education expenses. Many families qualify and don\'t know it. Start by checking your eligibility at <a href="https://nh.scholarshipfund.org" target="_blank">nh.scholarshipfund.org</a>.</p>';
+                adviceEl.innerHTML = '<h4>Your Next Step</h4><p>Cost is real, but it may be more manageable than you think. NH\'s Education Freedom Account (EFA) helps families pay for approved education expenses. The amount depends on the student. Many families qualify and don\'t know it. Start by checking your eligibility at <a href="https://nh.scholarshipfund.org" target="_blank">nh.scholarshipfund.org</a>.</p>';
             } else {
                 adviceEl.innerHTML = '<h4>Your Next Step</h4><p>Before looking at programs, take a step back. What does a good day of learning look like for your child? What matters most — academics, friendships, flexibility? Getting clear on your goals makes everything else easier.</p>';
             }
@@ -838,10 +873,10 @@
 
             if (affordTypes.includes('perceived')) {
                 affordText = 'You\'re not sure what things cost, but you\'re guessing it\'s too expensive. Nearly half of parents feel the same way — but many options cost less than you\'d think.';
-                affordAdvice = '<h4>Your Next Step</h4><p>Before ruling anything out, get real numbers. NH\'s EFA program can cover about $5,200 per child. EdOpt can help you understand what specific programs actually cost.</p>';
+                affordAdvice = '<h4>Your Next Step</h4><p>Before ruling anything out, get real numbers. NH\'s EFA program may cover part of it. The amount depends on the student. EdOpt can help you understand what specific programs actually cost.</p>';
             } else if (affordTypes.includes('actual')) {
                 affordText = 'Tuition is a real strain on your family\'s budget. You\'re not alone — cost is the #1 barrier for parents nationwide.';
-                affordAdvice = '<h4>Your Next Step</h4><p>NH\'s Education Freedom Account gives families about $5,200 per child for approved education expenses. Many schools also have their own financial aid. EdOpt can help you find what\'s available.</p>';
+                affordAdvice = '<h4>Your Next Step</h4><p>NH\'s Education Freedom Account helps families pay for approved education expenses. The amount depends on the student. Many schools also have their own financial aid. EdOpt can help you find what\'s available.</p>';
             } else if (affordTypes.includes('process')) {
                 affordText = 'It\'s not that you can\'t afford it — you just need help figuring out the financial aid process.';
                 affordAdvice = '<h4>Your Next Step</h4><p>Scholarships, grants, and EFA applications can be confusing. EdOpt can walk you through the process step by step.</p>';
@@ -886,6 +921,7 @@
                         q4: (answers.q4 || []).map(a => a.label),
                         q5: (answers.q5 || []).map(a => a.label),
                         q6: (answers.q6 || []).map(a => a.label),
+                        q6_biggest: answers.q6_biggest ? [answers.q6_biggest.label] : [],
                         q7: (answers.q7 || []).map(a => a.label),
                         q8: (answers.q8 || []).map(a => a.label),
                     },
