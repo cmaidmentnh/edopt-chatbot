@@ -100,7 +100,8 @@ def infer_education_style(style_names: list, style_slugs: list) -> str:
         return "homeschool"
     if "charter" in combined:
         return "charter"
-    if "private" in combined:
+    # EdOpt.org files Religious School under Private School.
+    if "private" in combined or "religious school" in combined:
         return "private"
     if "public" in combined:
         return "public"
