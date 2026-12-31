@@ -422,6 +422,14 @@ def _handle_search_providers(
     hidden_local = len(local_results) - max_local
     hidden_online = len(online_results) - min(len(online_results), max_online)
 
+    if not results and details_on and keyword and style not in (None, "any"):
+        wider = _handle_search_providers(
+            location=location, grade=grade, radius_miles=radius_miles, keyword=keyword,
+            efa_only=efa_only, features=features, topics=topics,
+        )
+        if not wider.startswith("No providers found"):
+            return _other_types_note(keyword, style) + wider
+
     if not results:
         nearby_text = ""
         if not is_county:
@@ -532,6 +540,13 @@ def _handle_search_providers(
     return "\n".join(lines)
 
 
+def _other_types_note(keyword: str, style: str) -> str:
+    return (
+        f"[No {style} listing matches '{keyword}'. These are other types of listing that do. "
+        "Tell the user what each one is, and do not call it a school unless it says so.]\n\n"
+    )
+
+
 def _search_with_features(providers, features, search):
     """Run search on the listings that state every feature. If that finds nothing, drop as few features as
     possible, preferring the choice that leaves the most listings. Returns (search result, dropped features)."""
@@ -604,6 +619,11 @@ def _handle_statewide_provider_query(
         if efa_only and not _takes_efa(p):
             continue
         filtered.append(p)
+
+    if not filtered and details_on and keyword and style not in (None, "any"):
+        return _other_types_note(keyword, style) + _handle_statewide_provider_query(
+            grade=grade, keyword=keyword, efa_only=efa_only, features=features, topics=topics
+        )
 
     (filtered, _, _), dropped = _search_with_features(filtered, features, lambda ps: (ps, [], None))
     kept = [f for f in features if f not in dropped]
@@ -685,6 +705,7 @@ def _normalize_provider_name(value: str) -> str:
 
     text = (value or "").strip().lower()
     text = re.sub(r"^(the|a|an)\s+", "", text)
+    text = re.sub(r"\bk\s*-\s*12\b", "k12", text)  # listings write it both ways
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 

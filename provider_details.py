@@ -69,6 +69,7 @@ SAYS_NOT = re.compile(r"\b(?:not|no|never|without|nor|cannot|unable)\b|n['’]t\
 KEYWORD_SYNONYMS = {
     "muslim": ["quran", "islamic"],
     "islam": ["quran", "muslim"],
+    "islamic": ["quran", "muslim"],
     "jewish": ["hebrew", "torah"],
 }
 
@@ -153,7 +154,8 @@ def website_match(p, keyword: str) -> bool:
     # "We do not offer financial aid" must not be found by "financial aid".
     texts = [t for t in texts if not SAYS_NOT.search(t)]
     have = set(_words(" ".join([*texts, d.get("find_text", ""), p.title or "", p.description or ""])))
-    return all(any(h.startswith(w) for h in have) for w in wanted)
+    # The model often sends several words for one thing ("Muslim Islamic"), so a related word counts too.
+    return all(any(h.startswith(x) for h in have for x in (w, *KEYWORD_SYNONYMS.get(w, ()))) for w in wanted)
 
 
 # ---- what the model is shown

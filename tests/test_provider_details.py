@@ -283,3 +283,23 @@ def test_the_command_reads_the_two_spreadsheets(listings, tmp_path, capsys):
     assert loader.main([str(tmp_path), "--out", str(out)]) == 0
     assert json.load(open(out))["providers"]["1"]["answers"]["what"]["quote"] == "Wood carving"
     assert "1 providers, 1 facts" in capsys.readouterr().out
+
+
+def test_two_words_for_one_faith_and_the_wrong_type_still_find_it(on, db):
+    provider_details._details["4"]["answers"]["what"] = q("Quran reading, taught live")
+    for place in ("Keene", "NH"):
+        out = tools.execute_tool("search_providers", {"location": place, "keyword": "Muslim Islamic", "style": "private"})
+        assert "Willow Online" in out and "No private listing matches" in out, place
+        assert "Maple Barn" not in out
+
+
+def test_nothing_of_any_type_still_says_none_found(on):
+    out = search(keyword="zymurgy", style="private")
+    assert out.startswith("No providers found")
+
+
+def test_k12_is_found_however_it_is_written(on, db):
+    db.add(provider(8, "Prairie State University K12"))
+    db.commit()
+    for name in ("Prairie State K-12", "Prairie State K12", "Prairie State University K-12"):
+        assert "Prairie State University K12" in tools.execute_tool("lookup_provider", {"name": name}), name
