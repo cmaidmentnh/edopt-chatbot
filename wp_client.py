@@ -145,8 +145,8 @@ def fetch_all_providers(styles_dict: dict) -> list:
             pass
 
         # Determine online_only
-        online_flag = acf.get("online_only", [])
-        is_online = bool(online_flag) if isinstance(online_flag, list) and len(online_flag) > 0 else False
+        # A listing nobody has saved this box on comes back as ["TRUE"], the field's default; a real tick is the choice's name.
+        is_online = "Online Only?" in (acf.get("online_only") or [])
         if "online" in " ".join(style_slugs).lower():
             is_online = True
 
