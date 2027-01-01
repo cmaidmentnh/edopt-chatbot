@@ -321,6 +321,15 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ message: message, session_id: sessionId })
                 });
+                if (resp.status === 413 || resp.status === 429) {
+                    // Too long, or too many: say so, and give the visitor their text back
+                    const refusal = await resp.json();
+                    hideTyping();
+                    addMessage(refusal.detail, 'assistant');
+                    input.value = message;
+                    return;
+                }
+                if (!resp.ok) throw new Error('API error: ' + resp.status);
                 const data = await resp.json();
                 sessionId = data.session_id;
                 hideTyping();
@@ -372,10 +381,24 @@
             return msg;
         }
 
+        function sessionInHash() {
+            return new URLSearchParams(window.location.hash.slice(1)).get('session_id');
+        }
+
+        // The widget reuses this window, and a new # alone does not load the page again
+        window.addEventListener('hashchange', function() {
+            if (sessionInHash()) window.location.reload();
+        });
+
         async function init() {
             const selfTestMsg = buildSelfTestContext();
             const params = new URLSearchParams(window.location.search);
-            const existingSession = params.get('session_id');
+            // The id comes after the # so it is never sent to a server or a log. Older links have it
+            // after the ?: move it before anything else is requested.
+            if (params.get('session_id')) {
+                window.history.replaceState({}, '', '/#session_id=' + encodeURIComponent(params.get('session_id')));
+            }
+            const existingSession = sessionInHash();
 
             // Hide suggestions if self-test results are coming or resuming session
             if (selfTestMsg || existingSession) hideSuggestions();
@@ -384,7 +407,11 @@
                 // Resuming from widget expand — load existing conversation
                 showTyping();
                 try {
-                    const resp = await fetch(API_BASE + '/api/session/' + encodeURIComponent(existingSession));
+                    const resp = await fetch(API_BASE + '/api/session', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ session_id: existingSession })
+                    });
                     if (resp.ok) {
                         const data = await resp.json();
                         sessionId = data.session_id;

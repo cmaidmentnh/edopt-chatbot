@@ -244,7 +244,8 @@
     // Open the chat in a dedicated browser window
     var url = API_BASE + "/";
     if (sessionId) {
-      url += "?session_id=" + encodeURIComponent(sessionId);
+      // After the #, so the id is never sent to a server, a log or another site
+      url += "#session_id=" + encodeURIComponent(sessionId);
     }
     window.open(url, "edopt_chat", "width=500,height=700,scrollbars=yes,resizable=yes");
   }
@@ -346,6 +347,14 @@
         }),
       });
 
+      if (resp.status === 413 || resp.status === 429) {
+        // Too long, or too many: say so, and give the visitor their text back
+        const refusal = await resp.json();
+        hideTyping();
+        addMessage(refusal.detail, "assistant");
+        input.value = message;
+        return;
+      }
       if (!resp.ok) {
         throw new Error("API error: " + resp.status);
       }

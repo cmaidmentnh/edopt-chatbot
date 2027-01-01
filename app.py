@@ -10,14 +10,14 @@ import uuid
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
-from config import CORS_ORIGINS, PORT, RATE_LIMIT
+from config import CORS_ORIGINS, MAX_MESSAGE_CHARS, PORT, RATE_LIMIT
 from models import init_db, SessionLocal, ChatSession, ChatMessage, SelfTestResult
 from chat import process_chat, get_greeting
 from embeddings import load_embeddings_into_memory
@@ -66,7 +66,20 @@ def real_client_ip(request):
 
 limiter = Limiter(key_func=real_client_ip)
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+def too_many_messages(request: Request, exc: RateLimitExceeded):
+    """For the chat, "detail" is a sentence the chat window shows the visitor."""
+    if request.url.path != "/chat":
+        return _rate_limit_exceeded_handler(request, exc)
+    if exc.limit.limit.get_expiry() > 3600:
+        detail = "That's all the questions I can take from your connection today. Please come back tomorrow."
+    else:
+        detail = "You're sending messages faster than I can answer. Please wait a minute and try again."
+    return JSONResponse({"detail": detail}, status_code=429)
+
+
+app.add_exception_handler(RateLimitExceeded, too_many_messages)
 
 # Static files
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -114,6 +127,11 @@ async def greet():
 @app.post("/chat", response_model=ChatResponse)
 @limiter.limit(RATE_LIMIT)
 async def chat(req: ChatRequest, request: Request):
+    if len(req.message) > MAX_MESSAGE_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"That message is too long for me. Please keep it under {MAX_MESSAGE_CHARS:,} characters.",
+        )
     sid = req.session_id or str(uuid.uuid4())
     ip = request.client.host if request.client else None
     try:
@@ -182,9 +200,17 @@ async def demo():
         return HTMLResponse(content=f.read())
 
 
-@app.get("/api/session/{session_id}")
-async def get_session_messages(session_id: str):
-    """Return messages for an existing session (used by chat page expand)."""
+class SessionRequest(BaseModel):
+    session_id: str
+
+
+@app.post("/api/session")
+async def get_session_messages(req: SessionRequest):
+    """Return messages for an existing session (used by chat page expand).
+
+    The id opens the whole chat, so it comes in the body: addresses end up in logs.
+    """
+    session_id = req.session_id
     db = SessionLocal()
     try:
         messages = (

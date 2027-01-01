@@ -50,5 +50,9 @@ CORS_ORIGINS = os.getenv("CORS_ORIGINS", "https://edopt.org").split(",")
 # Chat
 MAX_HISTORY_TURNS = 15
 MAX_TOKENS = 3072
-RATE_LIMIT = "15/minute"
+# Per address, and per worker: the service runs two that count separately, so the real daily limit is
+# between 100 and 200. The busiest address in 2026 sent 70 messages in a day, the next 23; a school or
+# library shares one address.
+RATE_LIMIT = "15/minute;100/day"
+MAX_MESSAGE_CHARS = 4000  # the longest message in 2026 was 740
 SESSION_TTL_HOURS = 24
